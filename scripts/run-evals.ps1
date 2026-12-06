@@ -4,7 +4,7 @@
     [string]$Suite = 'all'
 )
 
-$CurrentStage = 2
+$CurrentStage = 3
 
 $ErrorActionPreference = 'Continue'
 $root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -90,10 +90,25 @@ function Invoke-BackendSuite {
     Add-JUnitResult 'backend' $xmlPath $code
     $last = $results[$results.Count - 1]
     if ($Postgres -and $last.Status -eq 'FAIL') {
-        Write-Host 'Fallo la suite backend con -Postgres. Si fallaron las pruebas postgres, verifica que la base este levantada (docker compose up -d) y responda en el puerto configurado.'
-        if ($last.Note) { $last.Note += '; ' }
-        $last.Note += 'con -Postgres: verificar docker compose up -d'
+        $connectionFailures = Get-PostgresConnectionFailureCount $xmlPath
+        if ($connectionFailures -gt 0) {
+            Write-Host "Fallaron $connectionFailures pruebas postgres por conexion o configuracion de la base. Verifica el .env y que la base este levantada (docker compose up -d) y responda en el puerto configurado."
+            if ($last.Note) { $last.Note += '; ' }
+            $last.Note += 'postgres sin conexion: verificar docker compose up -d'
+        }
     }
+}
+
+function Get-PostgresConnectionFailureCount {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return 0 }
+    [xml]$xml = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    $count = 0
+    foreach ($node in $xml.SelectNodes('//testcase/failure | //testcase/error')) {
+        $text = $node.GetAttribute('message') + "`n" + $node.InnerText
+        if ($text -like '*docker compose up -d*') { $count++ }
+    }
+    return $count
 }
 
 function Invoke-FrontendSuite {

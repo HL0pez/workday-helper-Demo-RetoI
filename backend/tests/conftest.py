@@ -110,22 +110,41 @@ def clean_migrated_engine(migrated_engine):
 
 
 @pytest.fixture
-def client():
-    from fastapi.testclient import TestClient
-    from sqlalchemy import create_engine
+def api_session_factory():
+    from sqlalchemy import create_engine, event
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
 
-    from app.db import Base, get_db
-    from app.main import app
+    import importlib
+
+    from app.db import Base
+
+    importlib.import_module("app.models")
 
     engine = create_engine(
         "sqlite+pysqlite://",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
     Base.metadata.create_all(engine)
-    session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        yield sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    finally:
+        engine.dispose()
+
+
+def build_client(session_factory):
+    from fastapi.testclient import TestClient
+
+    from app.db import get_db
+    from app.main import app
 
     def override_get_db():
         session = session_factory()
@@ -140,4 +159,41 @@ def client():
             yield test_client
     finally:
         app.dependency_overrides.clear()
-        engine.dispose()
+
+
+@pytest.fixture
+def client(api_session_factory):
+    yield from build_client(api_session_factory)
+
+
+@pytest.fixture
+def db_session(api_session_factory):
+    session = api_session_factory()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture
+def postgres_session_factory(clean_migrated_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    from tests.support.db_guard import assert_test_database_url
+
+    assert_test_database_url(clean_migrated_engine.url)
+    return sessionmaker(bind=clean_migrated_engine, autoflush=False, expire_on_commit=False)
+
+
+@pytest.fixture
+def postgres_client(postgres_session_factory):
+    yield from build_client(postgres_session_factory)
+
+
+@pytest.fixture
+def postgres_session(postgres_session_factory):
+    session = postgres_session_factory()
+    try:
+        yield session
+    finally:
+        session.close()

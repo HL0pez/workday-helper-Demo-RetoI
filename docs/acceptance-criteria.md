@@ -74,7 +74,7 @@ Por cada suite muestra aprobadas, fallidas, pendientes y `Req.Postgres`, y PASS 
 | AC-2.8 | E | `docs/ux-guidelines.md` existe, tiene título y secciones de lenguaje/tono (o microcopy), fuentes, errores y accesibilidad, y menciona el rótulo "Ejemplo ficticio" y el español rioplatense. El contenido del diseño lo revisa ux/principal, no los tests. |
 | AC-2.9 | A | Persistencia: los datos de la base de desarrollo sobreviven a `docker compose restart` (volumen nombrado). Verificación manual. |
 | AC-2.10 | A | Harness: con `-Postgres` se ejecutan las pruebas `postgres`; sin `-Postgres` se saltean con motivo `requiere -Postgres` y se informan en la columna `Req.Postgres`, separadas de las pendientes; con `-Postgres` y la base caída la suite es FAIL con un mensaje que indica `docker compose up -d`. |
-| AC-2.11 | A | Compose: servicio `db` con `postgres:16`, puerto del host 5433 hacia 5432 (literal o como default de `${VAR:-5433}`), `POSTGRES_USER` y `POSTGRES_PASSWORD` tomadas de variables obligatorias `${VAR:?...}` y el resto de las variables también interpoladas (sin valores literales ni URLs con credenciales), volumen nombrado declarado en `/var/lib/postgresql/data`, `docker/init` montado en `/docker-entrypoint-initdb.d` y un script de init que ejecuta `CREATE DATABASE workday_test`. |
+| AC-2.11 | A | Compose: servicio `db` con `postgres:16`, puerto del host 5433 hacia 5432 (literal o como default de `${VAR:-5433}`) publicado solo en `127.0.0.1` (no se acepta `0.0.0.0` ni el mapeo sin IP), `POSTGRES_USER` y `POSTGRES_PASSWORD` tomadas de variables obligatorias `${VAR:?...}` y el resto de las variables también interpoladas (sin valores literales ni URLs con credenciales), volumen nombrado declarado en `/var/lib/postgresql/data`, `docker/init` montado en `/docker-entrypoint-initdb.d` y un script de init que ejecuta `CREATE DATABASE workday_test`. |
 
 Verificaciones manuales de la etapa 2:
 
@@ -85,12 +85,22 @@ Verificaciones manuales de la etapa 2:
 
 | ID | P | Criterio |
 |---|---|---|
-| AC-3.1 | E | `GET /api/health` → 200 `{"status": "ok"}`. |
-| AC-3.2 | E | `GET /api/capabilities` → 200 con `capabilities`, `limitations`, `examples` (listas de str) y `disclaimer` (str). |
-| AC-3.3 | E | `POST /api/conversations` → 201 `{"id", "created_at"}`. |
-| AC-3.4 | E | `GET /api/conversations/{id}` → 200 con mensajes ordenados por `created_at` ascendente en la forma Message; 404 si no existe. |
-| AC-3.5 | E | `PUT /api/messages/{id}/feedback` hace upsert y devuelve 200 `{"message_id", "rating", "comment", "updated_at"}`; 404 si no existe; 422 si el mensaje no es del asistente, si `rating` es inválido o si `comment` supera 500. |
-| AC-3.6 | A | Los errores usan `{"detail": ...}`. |
+| AC-3.1 | E | `GET /api/health` → 200 con exactamente `{"status": "ok"}`. |
+| AC-3.2 | E | `GET /api/capabilities` → 200 JSON con exactamente `capabilities`, `limitations`, `examples` (listas no vacías de str) y `disclaimer` (str no vacío), iguales a `app.content.CAPABILITIES`, `LIMITATIONS`, `EXAMPLES` y `DISCLAIMER`. |
+| AC-3.3 | E | `POST /api/conversations` (sin body) → 201 con exactamente `{"id", "created_at"}` (`id` UUID, `created_at` fecha ISO 8601). La conversación queda persistida: un `GET` posterior devuelve 200 con `messages: []`. Cada POST crea una conversación distinta. |
+| AC-3.4 | E | `GET /api/conversations/{id}` → 200 con exactamente `{"id", "created_at", "messages"}`. `messages` contiene solo los de esa conversación, ordenados por `created_at` ascendente (independientemente del orden de inserción), cada uno con exactamente `id, role, content, sources, created_at, feedback`; `sources` es la lista guardada (Source) o `null`; `feedback` es exactamente `{"rating", "comment"}` o `null`. UUID válido inexistente → 404. |
+| AC-3.5 | E | `PUT /api/messages/{id}/feedback` con `{"rating": "positive" \| "negative", "comment": str \| null}` (`comment` opcional, si falta es `null`; hasta 500 caracteres) → 200 con exactamente `{"message_id", "rating", "comment", "updated_at"}`. Es un upsert: crea el registro o actualiza `rating` y `comment` del existente, siempre queda un solo registro por mensaje y la actualización asigna un `updated_at` posterior al anterior. UUID válido inexistente → 404. 422 sin cambios en la base si falta `rating` o es inválido, si `comment` supera 500 o si el mensaje es del usuario. El feedback se ve luego en el `GET` de la conversación. |
+| AC-3.6 | A | Los errores 404 (conversación o mensaje inexistente) y 422 (mensaje del usuario, `rating` faltante o inválido, `comment` mayor a 500) de los endpoints de la etapa 3 responden JSON (`application/json`) con un objeto que tiene la clave `detail`, sin verificar su texto. |
+
+Decisiones de la etapa 3:
+
+- Todas las rutas van bajo `/api`. Los errores usan el formato por defecto de FastAPI `{"detail": ...}`; los tests no verifican el texto de `detail`.
+- Un UUID mal formado en la ruta devuelve el 422 por defecto de FastAPI. No es parte del contrato y no se prueba como criterio esencial.
+- Las fechas se serializan en ISO 8601, con zona horaria cuando la base la provee. Los tests las parsean (una fecha sin zona se interpreta como UTC) y no dependen del formato exacto ni de la precisión.
+- Los tests de orden y de forma insertan los datos directamente en la base (fixture `db_session`) con `created_at` explícitos.
+- `updated_at`: el criterio esencial "posterior" se prueba contra un registro sembrado con `updated_at` antiguo (estrictamente mayor) y entre dos PUT consecutivos por la API se exige mayor o igual, porque en Python 3.11 sobre Windows el reloj puede devolver el mismo valor en dos llamadas seguidas y el harness no usa sleeps.
+- `POST /api/conversations/{id}/messages` es de la etapa 4 y no se prueba en la etapa 3.
+- Fixtures: `client` (SQLite en memoria con `StaticPool` y `PRAGMA foreign_keys=ON`, base nueva por test, override de `app.db.get_db`) y `db_session` comparten la misma base. Las pruebas `postgres` de la etapa usan `postgres_client` y `postgres_session` sobre `workday_test` (vía `clean_migrated_engine`).
 
 ### Etapa 4: streaming SSE en el backend
 
@@ -153,7 +163,7 @@ Verificaciones manuales de la etapa 2:
 
 ## Matriz de trazabilidad
 
-Estados: **Aprobado**, **Fallido**, **Pendiente (etapa N)**, **Verificación manual**. Última ejecución: 2026-12-06, etapa actual 2, cierre de la etapa 2. `.\scripts\run-evals.ps1 -Postgres`: hooks 104/0/0/0, backend 214/0/2/0, frontend 40/0/0/0 (aprobadas/fallidas/pendientes/Req.Postgres), PASS. `.\scripts\run-evals.ps1`: hooks 104/0/0/0, backend 189/0/2/25, frontend 40/0/0/0, PASS.
+Estados: **Aprobado**, **Fallido**, **Pendiente (etapa N)**, **Verificación manual**. Última ejecución: 2026-12-06, etapa actual 3, cierre de la etapa 3 (aprobadas/fallidas/pendientes/Req.Postgres). `.\scripts\run-evals.ps1 -Postgres`: hooks 104/0/0/0, backend 261/0/1/0 (suite backend 378 s), frontend 40/0/0/0, PASS. `.\scripts\run-evals.ps1`: hooks 104/0/0/0, backend 234/0/1/27 (suite backend 1,7 s), frontend 40/0/0/0, PASS. Paso RED de la etapa 3: backend 220/35/1/0, FAIL esperado por falta de `app.main`. Cierre de la etapa 2 (etapa actual 2): `-Postgres` hooks 104/0/0/0, backend 214/0/2/0, frontend 40/0/0/0, PASS.
 
 | Criterio | Test(s) | Estado |
 |---|---|---|
@@ -175,11 +185,15 @@ Estados: **Aprobado**, **Fallido**, **Pendiente (etapa N)**, **Verificación man
 | AC-2.6 | `test_settings_databases.py::test_ac_2_6_*`; `test_migrations_postgres.py::test_ac_2_6_*` (postgres) | Aprobado |
 | AC-2.7 | `test_content.py::test_ac_2_7_*` | Aprobado |
 | AC-2.8 | `test_ux_guidelines.py::test_ac_2_8_*` | Aprobado |
-| AC-2.9 | Verificación manual (ver arriba) | Verificación manual |
+| AC-2.9 | Verificación manual (ver arriba): verificación manual del usuario, 2026-12-06 | Aprobado |
 | AC-2.10 | `test_postgres_flag.py::test_ac_2_10_*`; ejecución de `run-evals.ps1` con `-Postgres` (25 postgres ejecutadas) y sin `-Postgres` (25 en `Req.Postgres`, 2 pendientes de etapas 3 y 4) | Aprobado |
-| AC-2.11 | `test_compose.py::test_ac_2_11_*` (revisión estática de `docker-compose.yml` y `docker/init`, sin leer el `.env`; incluye casos negativos con valores ficticios armados en tiempo de ejecución) | Aprobado |
-| AC-3.1 | `backend/tests/test_api_health.py::test_ac_3_1_health_returns_ok` | Pendiente (etapa 3) |
-| AC-3.2 a AC-3.6 | Test a escribir en etapa 3 | Pendiente (etapa 3) |
+| AC-2.11 | `test_compose.py::test_ac_2_11_*` (revisión estática de `docker-compose.yml` y `docker/init`, sin leer el `.env`; incluye casos negativos con valores ficticios armados en tiempo de ejecución; `test_ac_2_11_db_port_is_published_only_on_loopback` exige `127.0.0.1`) | Aprobado |
+| AC-3.1 | `test_api_health.py::test_ac_3_1_health_returns_ok` | Aprobado |
+| AC-3.2 | `test_api_capabilities.py::test_ac_3_2_*` | Aprobado |
+| AC-3.3 | `test_api_conversations.py::test_ac_3_3_*`; `test_api_postgres.py::test_ac_3_3_*` (postgres) | Aprobado |
+| AC-3.4 | `test_api_conversations.py::test_ac_3_4_*` | Aprobado |
+| AC-3.5 | `test_api_feedback.py::test_ac_3_5_*`; `test_api_postgres.py::test_ac_3_5_*` (postgres) | Aprobado |
+| AC-3.6 | `test_api_errors.py::test_ac_3_6_*` (404 de conversación y de mensaje; 422 por mensaje del usuario, `rating` faltante o inválido y `comment` largo) | Aprobado |
 | AC-4.1 | `backend/tests/test_stream_order.py::test_ac_4_1_message_stream_follows_contract_format_and_order` | Pendiente (etapa 4) |
 | AC-4.2 a AC-4.7 | Test a escribir en etapa 4 | Pendiente (etapa 4) |
 | AC-5.1 a AC-5.4 | Test a escribir en etapa 5 | Pendiente (etapa 5) |

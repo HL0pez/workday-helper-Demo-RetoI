@@ -106,6 +106,11 @@ def host_port(mapping):
     return (int(default.group("value")) if default else None), int(match.group("container"))
 
 
+def host_ip(mapping):
+    match = PORT.match(mapping)
+    return match.group("ip") if match else None
+
+
 def split_volume(entry):
     parts = entry.split(":")
     assert len(parts) in (2, 3), entry
@@ -138,6 +143,12 @@ def test_ac_2_11_db_publishes_host_port_5433_to_5432(db_service):
     ports = db_service.get("ports") or []
     assert isinstance(ports, list) and ports
     assert (5433, 5432) in [host_port(p) for p in ports], ports
+
+
+def test_ac_2_11_db_port_is_published_only_on_loopback(db_service):
+    ports = db_service.get("ports") or []
+    assert ports
+    assert [host_ip(p) for p in ports] == ["127.0.0.1"] * len(ports), ports
 
 
 def test_ac_2_11_credentials_come_from_required_variables(db_service):
@@ -217,3 +228,17 @@ def test_ac_2_11_checker_reads_list_form_environment():
 )
 def test_ac_2_11_port_parser(mapping, expected):
     assert host_port(mapping) == expected
+
+
+@pytest.mark.parametrize(
+    "mapping,expected",
+    [
+        ("127.0.0.1:${POSTGRES_PORT:-5433}:5432", "127.0.0.1"),
+        ("127.0.0.1:5433:5432", "127.0.0.1"),
+        ("0.0.0.0:5433:5432", "0.0.0.0"),
+        ("${POSTGRES_PORT:-5433}:5432", None),
+        ("5433:5432", None),
+    ],
+)
+def test_ac_2_11_port_ip_parser(mapping, expected):
+    assert host_ip(mapping) == expected
