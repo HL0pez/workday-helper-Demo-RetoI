@@ -24,3 +24,7 @@ def build_test_database_url(env):
         database=env.get("POSTGRES_TEST_DB", "workday_test"),
     )
     return assert_test_database_url(url)
+
+
+def build_settings_test_url(settings):
+    return assert_test_database_url(settings.database_url(settings.postgres_test_db))

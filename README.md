@@ -6,7 +6,7 @@ Chatbot web inspirado en el proyecto de Megalabs que orienta a los empleados sob
 
 ## Estado
 
-Etapa 0 (configuración inicial, CLAUDE.md, subagentes, hooks y pruebas de hooks). El chatbot todavía no está implementado.
+Etapa 2 (datos y guías de UX) completa, pendiente de aprobación. Etapas 0 y 1 cerradas. El chatbot todavía no está implementado.
 
 ## Plan por etapas
 
@@ -31,6 +31,10 @@ Copy-Item .env.example .env
 ```
 
 Editá `.env` con tus valores locales. Ese archivo está en `.gitignore` y los hooks impiden que Claude Code lo lea.
+
+## Dependencias y vulnerabilidades conocidas
+
+`npm audit` informa vulnerabilidades en dependencias internas de Vitest 3 (`tinypool`, críticas; `@vitest/mocker`, moderada). La única corrección disponible es Vitest 4, incompatible con la restricción del stack (Node 20.17). Se aceptan **temporalmente y solo para esta PoC local**, que no maneja datos sensibles ni se expone a Internet. No ejecutar `npm audit fix --force` ni actualizar dependencias sin autorización.
 
 ## Harness de evaluación
 

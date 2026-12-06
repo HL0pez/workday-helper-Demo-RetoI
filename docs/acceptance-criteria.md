@@ -12,7 +12,7 @@ Los criterios de etapas futuras son breves y se refinan al inicio de cada etapa.
 .\scripts\run-evals.ps1 -Postgres          # agrega las pruebas de migraciones sobre workday_test (desde la etapa 2)
 ```
 
-Por cada suite muestra aprobadas, fallidas y pendientes, y PASS o FAIL. Termina con un resumen y sale con código 1 si alguna suite falla. Una suite falla si tiene tests fallidos o con error, si el comando termina con código distinto de 0 o si falta su entorno (`backend\.venv`, `frontend\node_modules` o npm). Los reportes JUnit se escriben en un directorio temporal fuera del repo y se borran al terminar.
+Por cada suite muestra aprobadas, fallidas, pendientes y `Req.Postgres`, y PASS o FAIL. Termina con un resumen y sale con código 1 si alguna suite falla. Una suite falla si tiene tests fallidos o con error, si el comando termina con código distinto de 0 o si falta su entorno (`backend\.venv`, `frontend\node_modules` o npm). Los reportes JUnit se escriben en un directorio temporal fuera del repo y se borran al terminar.
 
 ### Etapa actual y tests pendientes
 
@@ -29,9 +29,19 @@ Por cada suite muestra aprobadas, fallidas y pendientes, y PASS o FAIL. Termina 
 2. qa sube `$CurrentStage` en `scripts/run-evals.ps1` y verifica que los tests nuevos están en rojo.
 3. El implementador los pone en verde. qa agrega los criterios A y actualiza la matriz.
 
+### Pruebas sobre Postgres
+
+- Se marcan con `@pytest.mark.postgres` (registrado en `backend/pytest.ini`) además de `stage(n)`.
+- Solo corren si `HARNESS_POSTGRES=1`. `run-evals.ps1 -Postgres` la define en `1`; sin `-Postgres` la define en `0`, y restaura el valor anterior al terminar. Un valor distinto de vacío, `0` o `1` es un error.
+- Sin `-Postgres` se saltean con motivo `requiere -Postgres` y se cuentan en la columna `Req.Postgres`, no en `Pendientes`. Si además su etapa es mayor que la actual, el motivo es `pendiente: etapa n` y cuentan como pendientes.
+- Con `-Postgres`, si la configuración no carga o la base no responde, las pruebas postgres terminan en error con un mensaje que indica revisar el `.env` y `docker compose up -d`, y la suite backend es FAIL.
+- Cada prueba de migración usa la fixture `migrated_engine`, que deja la base en `head` antes y después de la prueba; las que insertan datos usan `clean_migrated_engine`, que además vacía las tablas antes y después. No hay dependencia de orden.
+
 ### Variables de la base de tests
 
-La fixture `test_database_url` arma la URL desde `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST` (por defecto `localhost`), `POSTGRES_PORT` (por defecto `5433`) y `POSTGRES_TEST_DB` (por defecto `workday_test`), y se niega a devolverla si el nombre de la base no termina en `_test`.
+- La fixture `test_database_url` (de sesión) usa `app.config.get_settings()`: `settings.database_url(settings.postgres_test_db)`, y le aplica la guardia `_test` antes de devolverla. Las variables `POSTGRES_*` las lee la configuración del backend (proceso y `.env` de la raíz); qa no lee el `.env`.
+- Toda ejecución de Alembic en los tests pasa por `tests/support/migrations.py::run_alembic`, que aplica la guardia antes de crear el engine, solo admite `upgrade` y `downgrade` y le pasa la conexión a `env.py` vía `config.attributes["connection"]`.
+- `build_test_database_url(env)` se mantiene como helper de la guardia de la etapa 1 (AC-1.5).
 
 ## Criterios por etapa
 
@@ -54,11 +64,22 @@ La fixture `test_database_url` arma la URL desde `POSTGRES_USER`, `POSTGRES_PASS
 
 | ID | P | Criterio |
 |---|---|---|
-| AC-2.1 | E | `alembic upgrade head` sobre `workday_test` crea `conversations`, `messages` y `feedback` con las columnas, tipos y nulabilidad del contrato. |
-| AC-2.2 | E | Restricciones: CHECK de `role` y `rating`, `feedback.message_id` UNIQUE, FKs con ON DELETE CASCADE, defaults `now` en las fechas. |
-| AC-2.3 | E | Existe el índice `(conversation_id, created_at)` en `messages`. |
-| AC-2.4 | E | `downgrade base` seguido de `upgrade head` funciona y solo corre sobre una base `_test`. |
-| AC-2.5 | A | `content.py` define temas con palabras clave y fuentes con `url` nulo, `is_example` verdadero y rótulo "Ejemplo ficticio"; `docs/ux-guidelines.md` existe. |
+| AC-2.1 | E | Los modelos (`app.models`: `Conversation`, `Message`, `Feedback` sobre `app.db.Base`) declaran exactamente `conversations`, `messages` y `feedback`, y `alembic upgrade head` sobre `workday_test` las crea (inspección real), con las columnas, tipos y nulabilidad del contrato: `id` UUID PK; fechas `timestamptz` NOT NULL; `role`/`rating` varchar(16); `content` text NOT NULL; `sources` JSON nulable; `comment` varchar(500) nulable; FKs NOT NULL. La base queda en la revisión `head`. |
+| AC-2.2 | E | Restricciones del contrato, declaradas en modelos y migración y comprobadas por comportamiento (SQLite con `PRAGMA foreign_keys=ON` y Postgres): CHECK de `role` (`user`, `assistant`) y `rating` (`positive`, `negative`), `feedback.message_id` UNIQUE, FKs a `conversations.id` y `messages.id` con ON DELETE CASCADE (borrar una conversación borra sus mensajes y su feedback; no se aceptan huérfanos), y default `now` en `created_at`/`updated_at` (en la base, server default). |
+| AC-2.3 | E | Existe el índice `(conversation_id, created_at)` en `messages`, en modelos y en la base migrada. |
+| AC-2.4 | E | Las migraciones tienen un único head y una cadena hasta `base` con `upgrade` y `downgrade` en cada revisión; sobre `workday_test`, `downgrade base` elimina las tablas, `upgrade head` las recrea, y `upgrade head` repetido es idempotente. |
+| AC-2.5 | E | Las migraciones de los tests solo corren sobre una base cuyo nombre termina en `_test`: la guardia rechaza cualquier otra (incluida `workday` tomada de la configuración) antes de crear un engine, sin exponer usuario ni clave en el mensaje, y la base a la que apunta la fixture es efectivamente una base `_test`. |
+| AC-2.6 | E | Separación de bases: `Settings` lee el `.env` de la raíz (las variables del proceso tienen prioridad), por defecto `postgres_db = workday` y `postgres_test_db = workday_test`; `database_url()` apunta a desarrollo y `database_url(postgres_test_db)` difiere solo en la base; el texto de la URL no muestra la clave. Con Postgres: las dos bases existen, son distintas y la fixture está conectada a la de tests. |
+| AC-2.7 | E | `app.content` define `CAPABILITIES`, `LIMITATIONS` y `EXAMPLES` (listas no vacías de str), `DISCLAIMER` y `FALLBACK_ANSWER` (str no vacíos) y `TOPICS` (lista de dicts con exactamente `id`, `keywords`, `answer`, `sources`; ids únicos; keywords en minúsculas, sin tildes y sin repetirse entre temas; al menos una fuente por tema); cada fuente es exactamente `{"title", "url": None, "excerpt", "is_example": True}` con título que indica que es ficticio; cada ejemplo contiene al menos una keyword; todo es serializable a JSON. |
+| AC-2.8 | E | `docs/ux-guidelines.md` existe, tiene título y secciones de lenguaje/tono (o microcopy), fuentes, errores y accesibilidad, y menciona el rótulo "Ejemplo ficticio" y el español rioplatense. El contenido del diseño lo revisa ux/principal, no los tests. |
+| AC-2.9 | A | Persistencia: los datos de la base de desarrollo sobreviven a `docker compose restart` (volumen nombrado). Verificación manual. |
+| AC-2.10 | A | Harness: con `-Postgres` se ejecutan las pruebas `postgres`; sin `-Postgres` se saltean con motivo `requiere -Postgres` y se informan en la columna `Req.Postgres`, separadas de las pendientes; con `-Postgres` y la base caída la suite es FAIL con un mensaje que indica `docker compose up -d`. |
+| AC-2.11 | A | Compose: servicio `db` con `postgres:16`, puerto del host 5433 hacia 5432 (literal o como default de `${VAR:-5433}`), `POSTGRES_USER` y `POSTGRES_PASSWORD` tomadas de variables obligatorias `${VAR:?...}` y el resto de las variables también interpoladas (sin valores literales ni URLs con credenciales), volumen nombrado declarado en `/var/lib/postgresql/data`, `docker/init` montado en `/docker-entrypoint-initdb.d` y un script de init que ejecuta `CREATE DATABASE workday_test`. |
+
+Verificaciones manuales de la etapa 2:
+
+1. Persistencia (AC-2.9): `docker compose up -d`; aplicar `alembic upgrade head` sobre `workday`; insertar una conversación; `docker compose restart`; comprobar que la conversación sigue estando.
+2. El script de init solo corre cuando el volumen se crea por primera vez: si `pgdata` ya existía antes de agregar `docker/init/01-create-test-db.sql`, `workday_test` no existe y hay que recrear el volumen o crear la base a mano.
 
 ### Etapa 3: API base
 
@@ -122,7 +143,7 @@ La fixture `test_database_url` arma la URL desde `POSTGRES_USER`, `POSTGRES_PASS
 | Etapa | E | A |
 |---|---|---|
 | 1 | 8 | 2 |
-| 2 | 4 | 1 |
+| 2 | 8 | 3 |
 | 3 | 5 | 1 |
 | 4 | 5 | 2 |
 | 5 | 3 | 1 |
@@ -132,7 +153,7 @@ La fixture `test_database_url` arma la URL desde `POSTGRES_USER`, `POSTGRES_PASS
 
 ## Matriz de trazabilidad
 
-Estados: **Aprobado**, **Fallido**, **Pendiente (etapa N)**. Última ejecución: etapa actual 1.
+Estados: **Aprobado**, **Fallido**, **Pendiente (etapa N)**, **Verificación manual**. Última ejecución: 2026-12-06, etapa actual 2, cierre de la etapa 2. `.\scripts\run-evals.ps1 -Postgres`: hooks 104/0/0/0, backend 214/0/2/0, frontend 40/0/0/0 (aprobadas/fallidas/pendientes/Req.Postgres), PASS. `.\scripts\run-evals.ps1`: hooks 104/0/0/0, backend 189/0/2/25, frontend 40/0/0/0, PASS.
 
 | Criterio | Test(s) | Estado |
 |---|---|---|
@@ -146,7 +167,17 @@ Estados: **Aprobado**, **Fallido**, **Pendiente (etapa N)**. Última ejecución:
 | AC-1.8 | `frontend/src/test/sse.test.js` (`AC-1.8 ...`) | Aprobado |
 | AC-1.9 | Ejecución de `.\scripts\run-evals.ps1 -Suite backend` | Aprobado |
 | AC-1.10 | Revisión del harness (fixtures `client` y `test_database_url`, sin red ni sleeps) | Aprobado |
-| AC-2.1 a AC-2.5 | Test a escribir en etapa 2 | Pendiente (etapa 2) |
+| AC-2.1 | `test_models_metadata.py::test_ac_2_1_*`; `test_migrations_postgres.py::test_ac_2_1_*` (postgres) | Aprobado |
+| AC-2.2 | `test_models_metadata.py::test_ac_2_2_*` (metadata y SQLite); `test_migrations_postgres.py::test_ac_2_2_*` (postgres); comprobaciones compartidas en `tests/support/schema_checks.py` | Aprobado |
+| AC-2.3 | `test_models_metadata.py::test_ac_2_3_*`; `test_migrations_postgres.py::test_ac_2_3_*` (postgres) | Aprobado |
+| AC-2.4 | `test_migration_scripts.py::test_ac_2_4_*`; `test_migrations_postgres.py::test_ac_2_4_*` (postgres, sobre `workday_test`) | Aprobado |
+| AC-2.5 | `test_settings_databases.py::test_ac_2_5_*`; `test_migrations_postgres.py::test_ac_2_5_*` (postgres: `current_database()` es `workday_test`) | Aprobado |
+| AC-2.6 | `test_settings_databases.py::test_ac_2_6_*`; `test_migrations_postgres.py::test_ac_2_6_*` (postgres) | Aprobado |
+| AC-2.7 | `test_content.py::test_ac_2_7_*` | Aprobado |
+| AC-2.8 | `test_ux_guidelines.py::test_ac_2_8_*` | Aprobado |
+| AC-2.9 | Verificación manual (ver arriba) | Verificación manual |
+| AC-2.10 | `test_postgres_flag.py::test_ac_2_10_*`; ejecución de `run-evals.ps1` con `-Postgres` (25 postgres ejecutadas) y sin `-Postgres` (25 en `Req.Postgres`, 2 pendientes de etapas 3 y 4) | Aprobado |
+| AC-2.11 | `test_compose.py::test_ac_2_11_*` (revisión estática de `docker-compose.yml` y `docker/init`, sin leer el `.env`; incluye casos negativos con valores ficticios armados en tiempo de ejecución) | Aprobado |
 | AC-3.1 | `backend/tests/test_api_health.py::test_ac_3_1_health_returns_ok` | Pendiente (etapa 3) |
 | AC-3.2 a AC-3.6 | Test a escribir en etapa 3 | Pendiente (etapa 3) |
 | AC-4.1 | `backend/tests/test_stream_order.py::test_ac_4_1_message_stream_follows_contract_format_and_order` | Pendiente (etapa 4) |
