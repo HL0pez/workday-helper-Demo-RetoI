@@ -1,16 +1,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { describeStage } from './test/stage.js'
 import { COPY } from './test/microcopy.js'
-import { sseEvent } from './test/sse.js'
-import {
-  CAPABILITIES,
-  VACATION_ANSWER,
-  controlledStreamResponse,
-  deferred,
-  jsonResponse,
-  networkError,
-  sseResponse,
-} from './test/fakeApi.js'
+import { CAPABILITIES, VACATION_ANSWER, deferred, jsonResponse, networkError } from './test/fakeApi.js'
 import {
   click,
   closestAlert,
@@ -54,7 +45,7 @@ function busyRegion() {
   return document.querySelector('[aria-busy="true"]')
 }
 
-describeStage(5, 'AC-5.6 envío simplificado sin parsear SSE', () => {
+describeStage(5, 'AC-5.6 envío y espera', () => {
   it('AC-5.6 mientras espera muestra el mensaje del usuario y una burbuja del asistente con status.waiting', async () => {
     const pending = deferred()
     api.queue('POST /api/conversations/:id/messages', () => pending.promise)
@@ -97,18 +88,14 @@ describeStage(5, 'AC-5.6 envío simplificado sin parsear SSE', () => {
     expect(messagePosts(api)).toHaveLength(1)
   })
 
-  it('AC-5.6 con respuesta ok hace GET de la conversación, redibuja la lista, vacía el área y deja el foco en ella', async () => {
+  it('AC-5.6 al completarse la respuesta la muestra, vacía el área, deja el foco en ella y libera el envío', async () => {
     await renderReadyApp()
-    const id = api.lastConversationId()
     await sendAndWait(api, '¿Cómo pido vacaciones?')
-    const gets = conversationGets(api)
-    expect(gets.at(-1).path).toBe(`/api/conversations/${id}`)
-    expect(api.calls.indexOf(gets.at(-1))).toBeGreaterThan(api.calls.indexOf(messagePosts(api)[0]))
     await waitFor(() => {
       expect(userMessages()).toHaveLength(1)
       expect(assistantMessages()).toHaveLength(1)
+      expect(queryAllByExactContent(VACATION_ANSWER, assistantMessages()[0]).length).toBeGreaterThan(0)
     })
-    expect(queryAllByExactContent(VACATION_ANSWER, assistantMessages()[0]).length).toBeGreaterThan(0)
     expect(queryAllByText(COPY['status.waiting'])).toHaveLength(0)
     const composer = getComposer()
     expect(composer.value).toBe('')
@@ -118,63 +105,7 @@ describeStage(5, 'AC-5.6 envío simplificado sin parsear SSE', () => {
     expect(getSendButton().disabled).toBe(false)
   })
 
-  it('AC-5.6 consume el cuerpo completo antes de pedir la conversación', async () => {
-    const stream = controlledStreamResponse()
-    api.queue('POST /api/conversations/:id/messages', () => stream.response)
-    await renderReadyApp()
-    const id = api.lastConversationId()
-    api.queue('GET /api/conversations/:id', () =>
-      jsonResponse({ id, created_at: '2026-01-01T12:00:00Z', messages: [] }),
-    )
-    await typeAndSend('hola')
-    await waitFor(() => {
-      expect(messagePosts(api)).toHaveLength(1)
-    })
-    stream.push(sseEvent('meta', { user_message_id: 'u-1', assistant_message_id: 'a-1' }))
-    stream.push(sseEvent('token', { text: 'Hola' }))
-    await settle()
-    expect(conversationGets(api)).toHaveLength(0)
-    expect(queryAllByText(COPY['status.waiting'])).toHaveLength(1)
-    stream.push(sseEvent('sources', []))
-    stream.push(sseEvent('done', { assistant_message_id: 'a-1' }))
-    stream.close()
-    await waitFor(() => {
-      expect(conversationGets(api)).toHaveLength(1)
-    })
-  })
-
-  it('AC-5.6 la lista se redibuja desde el GET y no desde el texto del stream', async () => {
-    await renderReadyApp()
-    const id = api.lastConversationId()
-    api.queue('POST /api/conversations/:id/messages', () =>
-      sseResponse([
-        ['meta', { user_message_id: 'u-1', assistant_message_id: 'a-1' }],
-        ['token', { text: 'TEXTO-DEL-STREAM' }],
-        ['sources', []],
-        ['done', { assistant_message_id: 'a-1' }],
-      ]),
-    )
-    api.queue('GET /api/conversations/:id', () =>
-      jsonResponse({
-        id,
-        created_at: '2026-01-01T12:00:00Z',
-        messages: [
-          { id: 'u-1', role: 'user', content: 'Pregunta guardada', sources: null, created_at: '2026-01-01T12:00:01Z', feedback: null },
-          { id: 'a-1', role: 'assistant', content: 'Respuesta guardada', sources: [], created_at: '2026-01-01T12:00:02Z', feedback: null },
-        ],
-      }),
-    )
-    await sendAndWait(api, '  texto escrito  ')
-    await waitFor(() => {
-      expect(queryAllByText('Respuesta guardada', assistantMessages()[0])).toHaveLength(1)
-    })
-    expect(queryAllByText('Pregunta guardada', userMessages()[0])).toHaveLength(1)
-    expect(document.body.textContent).not.toContain('TEXTO-DEL-STREAM')
-    expect(document.body.textContent).not.toContain('texto escrito')
-    expect(messageArticles()).toHaveLength(2)
-  })
-
-  it('AC-5.6 varios envíos muestran los mensajes en el orden del GET', async () => {
+  it('AC-5.6 varios envíos muestran los mensajes en orden', async () => {
     await renderReadyApp()
     await sendAndWait(api, '¿Cómo pido vacaciones?')
     await sendAndWait(api, '¿Dónde veo mi recibo?')
@@ -218,8 +149,9 @@ describeStage(5, 'AC-5.7 errores al enviar', () => {
     await click(getButton(COPY['action.retrySend']))
     await waitFor(() => {
       expect(messagePosts(api)).toHaveLength(2)
-      expect(conversationGets(api)).toHaveLength(1)
+      expect(busyRegion()).toBeNull()
       expect(assistantMessages()).toHaveLength(1)
+      expect(queryAllByExactContent(VACATION_ANSWER, assistantMessages()[0]).length).toBeGreaterThan(0)
     })
     expect(messagePosts(api)[1].json).toEqual({ content: text })
     expect(messagePosts(api)[1].path).toBe(messagePosts(api)[0].path)

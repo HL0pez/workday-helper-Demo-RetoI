@@ -195,6 +195,37 @@ textarea {
   white-space: pre-wrap;
 }
 
+.cursor {
+  display: inline-block;
+  width: 0.5em;
+  height: 1em;
+  margin-left: 0.125em;
+  vertical-align: text-bottom;
+  background: var(--text);
+  animation: cursor-blink 1s steps(1) infinite;
+}
+
+@keyframes cursor-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.streaming-label,
+.incomplete-label {
+  font-size: 0.8125rem;
+}
+
+.incomplete-label {
+  font-style: italic;
+}
+
+.alert-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
 .waiting {
   display: flex;
   align-items: center;
@@ -235,7 +266,8 @@ textarea {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dot {
+  .dot,
+  .cursor {
     animation: none;
     opacity: 1;
   }
@@ -352,6 +384,10 @@ textarea {
   border: 1px solid var(--error);
   border-radius: 4px;
   cursor: pointer;
+}
+
+.alert button:disabled {
+  opacity: 0.8;
 }
 
 .composer {

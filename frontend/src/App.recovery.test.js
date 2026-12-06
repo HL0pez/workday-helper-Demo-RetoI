@@ -2,7 +2,7 @@ import { StrictMode, createElement } from 'react'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { describeStage } from './test/stage.js'
 import { COPY } from './test/microcopy.js'
-import { deferred, jsonResponse, networkError } from './test/fakeApi.js'
+import { deferred, jsonResponse, networkError, sseResponse } from './test/fakeApi.js'
 import {
   click,
   closestAlert,
@@ -18,7 +18,6 @@ import {
 } from './test/dom.js'
 import {
   assistantMessages,
-  conversationGets,
   getComposer,
   getSendButton,
   installFakeApi,
@@ -27,7 +26,6 @@ import {
   renderReadyApp,
   teardown,
   typeAndSend,
-  userMessages,
 } from './test/app.js'
 
 let api
@@ -44,15 +42,6 @@ function busyRegion() {
   return document.querySelector('[aria-busy="true"]')
 }
 
-function brokenStreamResponse() {
-  const stream = new ReadableStream({
-    pull(controller) {
-      controller.error(new TypeError('corte de prueba'))
-    },
-  })
-  return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
-}
-
 function savedConversation(id, question, answer) {
   return {
     id,
@@ -63,80 +52,6 @@ function savedConversation(id, question, answer) {
     ],
   }
 }
-
-function isBefore(first, second) {
-  return Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING)
-}
-
-async function expectStreamCutWithUserMessage(question) {
-  const message = await waitFor(() => getByText(COPY['error.streamCut']))
-  const alert = closestAlert(message)
-  expect(alert).not.toBeNull()
-  expect(userMessages()).toHaveLength(1)
-  expect(queryAllByText(question, userMessages()[0])).toHaveLength(1)
-  expect(isBefore(userMessages()[0], alert)).toBe(true)
-  expect(assistantMessages()).toHaveLength(0)
-  expect(queryAllByText(COPY['status.waiting'])).toHaveLength(0)
-  expect(busyRegion()).toBeNull()
-  expect(queryAllButtons(COPY['action.retrySend'])).toHaveLength(0)
-  return getButton(COPY['action.reloadConversation'])
-}
-
-describeStage(5, 'AC-5.14 fallas después del 200', () => {
-  it.each([
-    ['falla de red', () => networkError()],
-    ['500', () => jsonResponse({ detail: 'error' }, 500)],
-  ])('AC-5.14 si el GET posterior falla (%s) el mensaje del usuario sigue visible con error.streamCut y Recargar la conversación', async (_, failure) => {
-    api.queue('GET /api/conversations/:id', failure)
-    await renderReadyApp()
-    const question = '¿Cómo pido vacaciones?'
-    await typeAndSend(question)
-    const reload = await expectStreamCutWithUserMessage(question)
-    expect(getComposer().value).toBe('')
-    await click(reload)
-    await waitFor(() => {
-      expect(conversationGets(api)).toHaveLength(2)
-      expect(userMessages()).toHaveLength(1)
-      expect(assistantMessages()).toHaveLength(1)
-    })
-    expect(messagePosts(api)).toHaveLength(1)
-    expect(queryAllByText(COPY['error.streamCut'])).toHaveLength(0)
-    expect(queryAllButtons(COPY['action.reloadConversation'])).toHaveLength(0)
-    await waitFor(() => {
-      expect(document.activeElement).toBe(getComposer())
-    })
-  })
-
-  it('AC-5.14 si falla la lectura del cuerpo no hace GET hasta recargar y la recarga redibuja desde el GET', async () => {
-    api.queue('POST /api/conversations/:id/messages', () => brokenStreamResponse())
-    await renderReadyApp()
-    const id = api.lastConversationId()
-    const question = 'hola'
-    await typeAndSend(question)
-    const reload = await expectStreamCutWithUserMessage(question)
-    expect(conversationGets(api)).toHaveLength(0)
-    api.queue('GET /api/conversations/:id', () => jsonResponse(savedConversation(id, question, 'Respuesta guardada')))
-    await click(reload)
-    await waitFor(() => {
-      expect(assistantMessages()).toHaveLength(1)
-      expect(queryAllByText('Respuesta guardada', assistantMessages()[0])).toHaveLength(1)
-    })
-    expect(userMessages()).toHaveLength(1)
-    expect(messagePosts(api)).toHaveLength(1)
-    expect(queryAllByText(COPY['error.streamCut'])).toHaveLength(0)
-  })
-
-  it('AC-5.14 un 404 en el GET posterior se trata como conversación inexistente', async () => {
-    api.queue('GET /api/conversations/:id', () => jsonResponse({ detail: 'Not Found' }, 404))
-    await renderReadyApp()
-    await typeAndSend('¿Cómo pido vacaciones?')
-    const message = await waitFor(() => getByText(COPY['error.conversationNotFound']))
-    expect(closestAlert(message)).not.toBeNull()
-    expect(queryAllButtons(COPY['action.newConversation'])).toHaveLength(1)
-    expect(queryAllByText(COPY['error.streamCut'])).toHaveLength(0)
-    expect(busyRegion()).toBeNull()
-  })
-})
 
 describeStage(5, 'AC-5.15 foco al activar botones que desaparecen o se deshabilitan', () => {
   it('AC-5.15 Reintentar de capacidades deja el foco en el área de texto', async () => {
@@ -261,9 +176,17 @@ describeStage(5, 'AC-5.18 texto editado durante la espera', () => {
     })
     await setFieldValue(getComposer(), 'segunda pregunta')
     api.queue('GET /api/conversations/:id', () => jsonResponse(savedConversation(id, 'primera', 'Respuesta guardada')))
-    pending.resolve(jsonResponse({}, 200))
+    pending.resolve(
+      sseResponse([
+        ['meta', { user_message_id: 'u-1', assistant_message_id: 'a-1' }],
+        ['token', { text: 'Respuesta guardada' }],
+        ['sources', []],
+        ['done', { assistant_message_id: 'a-1' }],
+      ]),
+    )
     await waitFor(() => {
       expect(assistantMessages()).toHaveLength(1)
+      expect(queryAllByText('Respuesta guardada', assistantMessages()[0])).toHaveLength(1)
       expect(busyRegion()).toBeNull()
     })
     expect(getComposer().value).toBe('segunda pregunta')

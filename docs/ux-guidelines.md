@@ -42,7 +42,7 @@ De arriba hacia abajo:
 | Inicial / cargando capacidades | Aviso permanente; en el panel, `welcome.loading`. En paralelo se crea la conversación (`POST /api/conversations`) y el compositor muestra `composer.preparing`. | Área de texto, "Enviar" y ejemplos hasta que exista la conversación. |
 | Cargando conversación guardada | Si la UI reconstruye una conversación existente (`GET /api/conversations/{id}`), `conversation.loading`. | Compositor completo. |
 | Listo | Panel de bienvenida, historial, compositor activo. | "Enviar" solo si el mensaje es inválido (sección 7). |
-| Esperando respuesta (enviado, antes del primer `token`) | El mensaje del usuario ya aparece en la lista. Debajo, una burbuja del asistente con el indicador `status.waiting` y tres puntos animados. | "Enviar", Enter y ejemplos. El área de texto sigue editable para escribir la próxima pregunta. |
+| Esperando respuesta (enviado, antes del primer `token`, también después de `meta`) | El mensaje del usuario ya aparece en la lista. Debajo, una burbuja del asistente con el indicador `status.waiting` y tres puntos animados. | "Enviar", Enter y ejemplos. El área de texto sigue editable para escribir la próxima pregunta. |
 | Streaming (llegan `token`) | El indicador se reemplaza por el texto que va creciendo, con un cursor al final y la etiqueta discreta `status.streaming`. | Lo mismo que en espera. |
 | Completo (`done`) | Texto final, sección de fuentes (si hay) y controles de feedback. Desaparecen cursor y etiqueta. | Nada. Se reactiva "Enviar". |
 | Error | Mensaje de error con su acción de recuperación (sección 6). | Depende del caso; nunca queda la UI bloqueada sin una acción disponible. |
@@ -52,9 +52,10 @@ Reglas:
 - Los controles de feedback aparecen solo en respuestas completas (recibieron `done` o vienen de `GET /api/conversations/{id}`).
 - Mientras hay un stream, la lista de mensajes lleva `aria-busy="true"`.
 - Al enviar, la lista se desplaza para mostrar el mensaje del usuario y la burbuja de espera: la persona acaba de actuar y tiene que ver el efecto, aunque el panel de bienvenida ocupe toda la pantalla. El foco no se mueve.
-- Durante el streaming, y al completar la respuesta, se hace scroll automático solo si la persona ya estaba al final; si subió a leer, no se la mueve. Si la respuesta es más alta que el espacio visible, se muestra su comienzo.
+- Durante el streaming, al completar la respuesta y al mostrar un error en la burbuja (`error.stream`, `error.streamCut`), se hace scroll automático solo si la persona ya estaba al final; si subió a leer, no se la mueve. Si la respuesta es más alta que el espacio visible, se muestra su comienzo y se deja de seguir.
 - El encabezado y el compositor fijos no deben tapar el elemento con foco ni el final de la lista (WCAG 2.4.11).
-- Etapa 5 (envío simplificado): no hay estado de streaming. El 200 del `POST` equivale a `meta` (el backend guarda el intercambio antes de responder), se consume el cuerpo completo y la lista se redibuja con `GET /api/conversations/{id}`.
+- Consumo del stream: cada `token` se dibuja apenas llega y la respuesta final es la del stream, sin `GET` posterior. Solo vale el orden del contrato (`meta`, `token`+, `sources`, `done`, o `error` después de `meta`). Un evento fuera de orden o mal formado se trata como corte (después de `meta`) o como "API caída al enviar" (antes de `meta`), y se deja de leer. Los eventos que lleguen después de `done` se ignoran sin mostrar nada: la respuesta ya está completa y guardada, y avisar un corte sería una falsa alarma.
+- Mientras dura la recarga de `action.reloadConversation`, "Enviar" y Enter se bloquean como durante un envío (el área sigue editable): la recarga reemplaza el historial y no debe pisar un intercambio nuevo.
 - No hay botón para detener la respuesta: el contrato no lo contempla y las respuestas simuladas son cortas.
 - Fundamento: NN/g H1 (visibilidad del estado), HAX G3 y PAIR Feedback + Control (no interrumpir la lectura), NN/g H5 (bloquear envíos dobles evita mensajes duplicados).
 
@@ -89,17 +90,19 @@ Clave para elegir la acción: según el contrato, el backend guarda el mensaje d
 |---|---|---|---|
 | API caída al cargar capacidades | Panel de bienvenida | `error.capabilities` | `action.retry`: repite `GET /api/capabilities`. El aviso permanente y el chat siguen disponibles. |
 | API caída al crear la conversación | Compositor | `error.createConversation` | `action.retry`: repite `POST /api/conversations`. |
-| API caída al enviar (falla de red o 5xx antes de `meta`) | Debajo del mensaje del usuario | `error.send` | `action.retrySend`: reenvía el mismo texto. Mientras tanto, el texto se conserva. |
+| API caída al enviar (falla de red, 5xx, o un stream que termina, falla o trae otro evento antes de `meta`) | Debajo del mensaje del usuario | `error.send` | `action.retrySend`: reenvía el mismo texto. Mientras tanto, el texto se conserva. |
 | 404 de conversación (al enviar o al reconstruirla) | Lista de mensajes | `error.conversationNotFound` | `action.newConversation`: `POST /api/conversations`, limpia la lista y conserva el texto del compositor. |
 | 422 de validación al enviar | Compositor | `error.validation` | Sin reintento automático: el texto queda en el área para corregirlo. Normalmente no ocurre porque la validación local lo evita (sección 7). |
 | Evento SSE `error` | En la burbuja del asistente | `error.stream` y, debajo, el `message` recibido en tono secundario | `action.reloadConversation`: `GET /api/conversations/{id}` y se redibuja el historial. Se conserva el texto parcial con la marca `message.incomplete` hasta recargar. |
-| Stream cortado sin `done` ni `error` | En la burbuja del asistente | `error.streamCut` | `action.reloadConversation`, igual que el caso anterior. Si el corte fue antes de `meta`, se trata como "API caída al enviar". |
-| Etapa 5: falla la lectura del cuerpo o el `GET` posterior (red o 5xx) después del 200 | Lista de mensajes, debajo del mensaje del usuario | `error.streamCut` | `action.reloadConversation`. El mensaje del usuario sigue visible hasta que la recarga funcione. Un 404 en ese `GET` se trata como "404 de conversación". |
+| Stream cortado sin `done` ni `error`, o con un evento fuera de orden o mal formado después de `meta` | En la burbuja del asistente | `error.streamCut` | `action.reloadConversation`, igual que el caso anterior. Si el corte fue antes de `meta`, se trata como "API caída al enviar". |
+| Falla el `GET` de `action.reloadConversation` (red o 5xx) | En la misma alerta de la burbuja, debajo del texto del error | `error.reload` | El mismo botón `action.reloadConversation` sirve de reintento. El texto parcial y la alerta original se conservan. Al reintentar, `error.reload` se quita y vuelve a aparecer si falla otra vez (así se anuncia de nuevo). Un 404 en ese `GET` se trata como "404 de conversación". |
 | Fallo al guardar feedback (red, 5xx) | Junto a los controles de feedback | `error.feedback` | `action.retry`: repite el mismo `PUT`. La selección anterior confirmada se mantiene visible. |
 | 404 al guardar feedback | Junto a los controles | `error.feedbackNotFound` | `action.reloadConversation`. |
 | 422 al guardar feedback | Junto al comentario | `error.feedbackValidation` | El comentario queda en el campo para corregirlo. |
 
 Las respuestas incompletas no tienen controles de feedback hasta recargar.
+
+El botón `action.reloadConversation` aparece una sola vez, en la burbuja interrumpida más reciente: la recarga redibuja todo el historial, así que un botón recupera todas las respuestas. Las burbujas interrumpidas anteriores conservan su alerta, sin botón. El botón se deshabilita mientras hay un envío en curso (NN/g H5).
 
 Fundamento: NN/g H9 (lenguaje claro, causa y salida), PAIR Errors + Graceful Failure (degradar sin bloquear: sin capacidades, el chat funciona igual), NN/g H3 (siempre hay una salida), NN/g H5 (no duplicar el intercambio).
 
@@ -109,7 +112,7 @@ Fundamento: NN/g H9 (lenguaje claro, causa y salida), PAIR Errors + Graceful Fai
 - Vacío o solo espacios: "Enviar" deshabilitado y Enter no hace nada; no se muestra mensaje de error (es el estado normal antes de escribir).
 - Más de 1000: el contador cambia a color de error **y** aparece el texto `composer.tooLong` (en un contenedor con `role="alert"`); "Enviar" queda deshabilitado. No se usa `maxlength` para no cortar texto pegado sin aviso.
 - Se envía el texto tal como lo escribió la persona; la validación solo decide si se puede enviar.
-- Al enviar con éxito (al recibir `meta`, o el 200 en la etapa 5) se vacía el área de texto **solo si su contenido sigue siendo el texto enviado**; si la persona lo editó mientras esperaba, se conserva lo nuevo. Si falla antes de `meta`, el texto se conserva.
+- Al enviar con éxito (al recibir `meta`) se vacía el área de texto **solo si su contenido sigue siendo el texto enviado**; si la persona lo editó mientras esperaba, se conserva lo nuevo. Si falla antes de `meta`, el texto se conserva.
 - Fundamento: NN/g H5 (prevenir el 422 antes de que ocurra), NN/g H1 (el contador muestra el límite), HAX G2.
 
 ## 8. Feedback sobre las respuestas
@@ -202,6 +205,7 @@ Textos exactos. `{n}` es un número que inserta la UI.
 | error.validation | El mensaje tiene que tener entre 1 y 1000 caracteres. |
 | error.stream | La respuesta se interrumpió. |
 | error.streamCut | Se cortó la conexión antes de terminar la respuesta. |
+| error.reload | No pudimos recargar la conversación. Revisá tu conexión e intentá de nuevo. |
 | error.feedback | No pudimos guardar tu opinión. |
 | error.feedbackNotFound | No encontramos esta respuesta. Recargá la conversación. |
 | error.feedbackValidation | El comentario puede tener hasta 500 caracteres. |

@@ -72,11 +72,15 @@ export function jsonResponse(data, status = 200) {
   })
 }
 
-export function sseResponse(events) {
-  return new Response(streamFromChunks([sseBody(events)]), {
+export function streamResponse(chunks) {
+  return new Response(streamFromChunks(chunks), {
     status: 200,
     headers: { 'Content-Type': 'text/event-stream' },
   })
+}
+
+export function sseResponse(events) {
+  return streamResponse([sseBody(events)])
 }
 
 export function networkError() {
@@ -86,20 +90,113 @@ export function networkError() {
 export function controlledStreamResponse() {
   const encoder = new TextEncoder()
   let controller
+  let open = true
   const stream = new ReadableStream({
     start(value) {
       controller = value
     },
+    cancel() {
+      open = false
+    },
   })
   return {
     response: new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
-    push(text) {
-      controller.enqueue(encoder.encode(text))
+    push(chunk) {
+      if (!open) {
+        return
+      }
+      try {
+        controller.enqueue(typeof chunk === 'string' ? encoder.encode(chunk) : chunk)
+      } catch {
+        open = false
+      }
     },
     close() {
-      controller.close()
+      if (!open) {
+        return
+      }
+      open = false
+      try {
+        controller.close()
+      } catch {
+        open = false
+      }
+    },
+    error(reason = new TypeError('corte de prueba')) {
+      if (!open) {
+        return
+      }
+      open = false
+      try {
+        controller.error(reason)
+      } catch {
+        open = false
+      }
     },
   }
+}
+
+function abortError() {
+  return new DOMException('The operation was aborted.', 'AbortError')
+}
+
+function raceAbort(promise, signal) {
+  if (signal.aborted) {
+    return Promise.reject(abortError())
+  }
+  return new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(abortError()), { once: true })
+    promise.then(resolve, reject)
+  })
+}
+
+function bindSignal(response, signal) {
+  if (!response || !response.body) {
+    return response
+  }
+  const reader = response.body.getReader()
+  let finished = false
+  const body = new ReadableStream({
+    start(controller) {
+      const onAbort = () => {
+        if (finished) {
+          return
+        }
+        finished = true
+        controller.error(abortError())
+        reader.cancel().catch(() => {})
+      }
+      if (signal.aborted) {
+        onAbort()
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+    },
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (finished) {
+          return
+        }
+        if (done) {
+          finished = true
+          controller.close()
+        } else {
+          controller.enqueue(value)
+        }
+      } catch (error) {
+        if (!finished) {
+          finished = true
+          controller.error(error)
+        }
+      }
+    },
+    cancel(reason) {
+      finished = true
+      return reader.cancel(reason)
+    },
+  })
+  return new Response(body, { status: response.status, headers: response.headers })
 }
 
 function clone(value) {
@@ -128,6 +225,43 @@ export function createFakeApi() {
     return parts && parts.length > 0 ? parts : [text]
   }
 
+  function persistExchange(call) {
+    const conversation = conversations.get(call.param)
+    if (!conversation) {
+      return { response: jsonResponse({ detail: 'Not Found' }, 404) }
+    }
+    const content = call.json && typeof call.json.content === 'string' ? call.json.content.trim() : ''
+    const length = [...content].length
+    if (length < 1 || length > 1000) {
+      return { response: jsonResponse({ detail: [{ msg: 'invalid' }] }, 422) }
+    }
+    const answer = simulateAnswer(content)
+    const user = {
+      id: nextId(),
+      role: 'user',
+      content,
+      sources: null,
+      created_at: nextDate(),
+      feedback: null,
+    }
+    const assistant = {
+      id: nextId(),
+      role: 'assistant',
+      content: answer.text,
+      sources: clone(answer.sources),
+      created_at: nextDate(),
+      feedback: null,
+    }
+    conversation.messages.push(user, assistant)
+    const events = [
+      ['meta', { user_message_id: user.id, assistant_message_id: assistant.id }],
+      ...tokensOf(answer.text).map((text) => ['token', { text }]),
+      ['sources', clone(answer.sources)],
+      ['done', { assistant_message_id: assistant.id }],
+    ]
+    return { response: null, events, user, assistant, conversation }
+  }
+
   const defaults = {
     'GET /api/capabilities': () => jsonResponse(CAPABILITIES),
     'POST /api/conversations': () => {
@@ -143,39 +277,8 @@ export function createFakeApi() {
       return jsonResponse(clone(conversation))
     },
     'POST /api/conversations/:id/messages': (call) => {
-      const conversation = conversations.get(call.param)
-      if (!conversation) {
-        return jsonResponse({ detail: 'Not Found' }, 404)
-      }
-      const content = call.json && typeof call.json.content === 'string' ? call.json.content.trim() : ''
-      const length = [...content].length
-      if (length < 1 || length > 1000) {
-        return jsonResponse({ detail: [{ msg: 'invalid' }] }, 422)
-      }
-      const answer = simulateAnswer(content)
-      const user = {
-        id: nextId(),
-        role: 'user',
-        content,
-        sources: null,
-        created_at: nextDate(),
-        feedback: null,
-      }
-      const assistant = {
-        id: nextId(),
-        role: 'assistant',
-        content: answer.text,
-        sources: clone(answer.sources),
-        created_at: nextDate(),
-        feedback: null,
-      }
-      conversation.messages.push(user, assistant)
-      return sseResponse([
-        ['meta', { user_message_id: user.id, assistant_message_id: assistant.id }],
-        ...tokensOf(answer.text).map((text) => ['token', { text }]),
-        ['sources', answer.sources],
-        ['done', { assistant_message_id: assistant.id }],
-      ])
+      const exchange = persistExchange(call)
+      return exchange.response ?? sseResponse(exchange.events)
     },
     'PUT /api/messages/:id/feedback': () => jsonResponse({ detail: 'no previsto en la etapa 5' }, 500),
   }
@@ -192,6 +295,12 @@ export function createFakeApi() {
       }
       queues.get(route).push(handler)
       return api
+    },
+    queueExchange(build) {
+      return api.queue('POST /api/conversations/:id/messages', (call) => {
+        const exchange = persistExchange(call)
+        return exchange.response ?? build(exchange, call)
+      })
     },
     callsTo(route) {
       return calls.filter((call) => call.route === route)
@@ -226,14 +335,20 @@ export function createFakeApi() {
         break
       }
     }
-    const call = { route, method, raw, path, body, json, headers, param }
+    const inputSignal = typeof input === 'object' && input !== null && !(input instanceof URL) ? input.signal : undefined
+    const signal = init.signal ?? inputSignal ?? null
+    const call = { route, method, raw, path, body, json, headers, param, signal }
     calls.push(call)
     if (route === null) {
       throw new TypeError(`ruta no prevista: ${method} ${raw}`)
     }
     const queue = queues.get(route)
     const handler = queue && queue.length > 0 ? queue.shift() : defaults[route]
-    return handler(call)
+    if (!signal) {
+      return handler(call)
+    }
+    const response = await raceAbort(new Promise((resolve) => resolve(handler(call))), signal)
+    return bindSignal(response, signal)
   })
 
   return api

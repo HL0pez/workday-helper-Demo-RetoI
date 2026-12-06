@@ -44,6 +44,7 @@ export const copy = {
   'error.validation': 'El mensaje tiene que tener entre 1 y 1000 caracteres.',
   'error.stream': 'La respuesta se interrumpió.',
   'error.streamCut': 'Se cortó la conexión antes de terminar la respuesta.',
+  'error.reload': 'No pudimos recargar la conversación. Revisá tu conexión e intentá de nuevo.',
   'error.feedback': 'No pudimos guardar tu opinión.',
   'error.feedbackNotFound': 'No encontramos esta respuesta. Recargá la conversación.',
   'error.feedbackValidation': 'El comentario puede tener hasta 500 caracteres.',

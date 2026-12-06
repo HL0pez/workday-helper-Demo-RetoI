@@ -6,7 +6,7 @@ Chatbot web inspirado en el proyecto de Megalabs que orienta a los empleados sob
 
 ## Estado
 
-Etapa 5 (interfaz web base) completa, pendiente de aprobación. Etapas 0 a 4 cerradas. En esta etapa la UI espera la respuesta completa y la muestra al terminar; el streaming progresivo llega en la etapa 6 y el guardado del feedback en la 7.
+Etapa 6 (streaming en la UI) completa, pendiente de aprobación. Etapas 0 a 5 cerradas. La UI muestra la respuesta a medida que llega; el guardado del feedback y la recuperación de la conversación al recargar la página llegan en la etapa 7.
 
 ## Plan por etapas
 

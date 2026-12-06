@@ -11,6 +11,7 @@ import {
   VACATION_ANSWER,
   deferred,
   jsonResponse,
+  sseResponse,
 } from './test/fakeApi.js'
 import {
   click,
@@ -42,38 +43,47 @@ afterEach(async () => {
   await teardown()
 })
 
-function savedConversation(id, assistant, user = {}) {
-  return jsonResponse({
-    id,
-    created_at: '2026-01-01T12:00:00Z',
-    messages: [
-      {
-        id: '00000000-0000-4000-8000-0000000000u1',
-        role: 'user',
-        content: 'Pregunta de prueba',
-        sources: null,
-        created_at: '2026-01-01T12:00:01Z',
-        feedback: null,
-        ...user,
-      },
-      {
-        id: '00000000-0000-4000-8000-0000000000a1',
-        role: 'assistant',
-        content: 'Respuesta de prueba',
-        sources: [],
-        created_at: '2026-01-01T12:00:02Z',
-        feedback: null,
-        ...assistant,
-      },
-    ],
-  })
+function savedMessages(assistant, user = {}) {
+  return [
+    {
+      id: '00000000-0000-4000-8000-0000000000u1',
+      role: 'user',
+      content: 'Pregunta de prueba',
+      sources: null,
+      created_at: '2026-01-01T12:00:01Z',
+      feedback: null,
+      ...user,
+    },
+    {
+      id: '00000000-0000-4000-8000-0000000000a1',
+      role: 'assistant',
+      content: 'Respuesta de prueba',
+      sources: [],
+      created_at: '2026-01-01T12:00:02Z',
+      feedback: null,
+      ...assistant,
+    },
+  ]
 }
 
 async function exchangeWithSaved(assistant, user) {
   await renderReadyApp()
   const id = api.lastConversationId()
-  api.queue('GET /api/conversations/:id', () => savedConversation(id, assistant, user))
-  await sendAndWait(api, 'Pregunta de prueba')
+  const [savedUser, savedAssistant] = savedMessages(assistant, user)
+  const cut = Math.ceil(savedAssistant.content.length / 2)
+  api.queue('POST /api/conversations/:id/messages', () =>
+    sseResponse([
+      ['meta', { user_message_id: savedUser.id, assistant_message_id: savedAssistant.id }],
+      ['token', { text: savedAssistant.content.slice(0, cut) }],
+      ['token', { text: savedAssistant.content.slice(cut) }],
+      ['sources', savedAssistant.sources],
+      ['done', { assistant_message_id: savedAssistant.id }],
+    ]),
+  )
+  api.queue('GET /api/conversations/:id', () =>
+    jsonResponse({ id, created_at: '2026-01-01T12:00:00Z', messages: [savedUser, savedAssistant] }),
+  )
+  await sendAndWait(api, savedUser.content)
   await waitFor(() => {
     expect(userMessages()).toHaveLength(1)
     expect(assistantMessages()).toHaveLength(1)
@@ -221,16 +231,6 @@ describeStage(5, 'AC-5.10 controles de feedback (visual)', () => {
     expect(negative.getAttribute('aria-pressed')).toBe('false')
     expect(positive.disabled).toBe(true)
     expect(negative.disabled).toBe(true)
-  })
-
-  it.each([
-    ['positive', 'true', 'false'],
-    ['negative', 'false', 'true'],
-  ])('AC-5.10 con feedback guardado %s aria-pressed lo refleja', async (rating, positivePressed, negativePressed) => {
-    await exchangeWithSaved({ feedback: { rating, comment: null } })
-    const article = assistantMessages()[0]
-    expect(getButton(COPY['feedback.positive'], article).getAttribute('aria-pressed')).toBe(positivePressed)
-    expect(getButton(COPY['feedback.negative'], article).getAttribute('aria-pressed')).toBe(negativePressed)
   })
 
   it('AC-5.10 el mensaje del usuario no tiene controles de feedback', async () => {

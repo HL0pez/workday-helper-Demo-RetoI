@@ -103,12 +103,13 @@ export async function typeAndSend(text) {
 }
 
 export async function sendAndWait(api, text) {
-  const before = conversationGets(api).length
+  const before = messagePosts(api).length
   await typeAndSend(text)
   await waitFor(() => {
-    expect(conversationGets(api).length).toBeGreaterThan(before)
+    expect(messagePosts(api).length).toBeGreaterThan(before)
     expect(document.querySelector('[aria-busy="true"]')).toBeNull()
     expect(queryAllByText(COPY['status.waiting'])).toHaveLength(0)
+    expect(queryAllByText(COPY['status.streaming'])).toHaveLength(0)
   })
 }
 

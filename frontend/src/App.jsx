@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { copy, fill } from './copy.js'
-import { ApiError, createConversation, getCapabilities, getConversation, readToEnd, sendMessage } from './api/client.js'
+import { ApiError, createConversation, getCapabilities, getConversation, sendMessage } from './api/client.js'
+import { consumeExchange } from './api/exchange.js'
 import Composer from './components/Composer.jsx'
 import WelcomePanel from './components/WelcomePanel.jsx'
 import { AssistantMessage, UserMessage, WaitingMessage } from './components/Message.jsx'
@@ -16,15 +17,24 @@ function scrollIntoView(element, block) {
   }
 }
 
-function announcementFor(message) {
-  const parts = [copy['a11y.responseDone'], message.content]
-  const count = message.sources ? message.sources.length : 0
+function announcementFor(content, sources) {
+  const parts = [copy['a11y.responseDone'], content]
+  const count = sources ? sources.length : 0
   if (count === 1) {
     parts.push(copy['a11y.sourcesCountOne'])
   } else if (count > 1) {
     parts.push(fill(copy['a11y.sourcesCount'], count))
   }
   return parts.join(' ')
+}
+
+function lastInterruptedIndex(messages) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].status === 'error' || messages[index].status === 'cut') {
+      return index
+    }
+  }
+  return -1
 }
 
 export default function App() {
@@ -37,12 +47,19 @@ export default function App() {
   const [listError, setListError] = useState(null)
   const [validationError, setValidationError] = useState(false)
   const [announcement, setAnnouncement] = useState('')
+  const [reloading, setReloading] = useState(false)
+  const [reloadFailed, setReloadFailed] = useState(false)
   const composerRef = useRef(null)
+  const reloadErrorRef = useRef(null)
+  const reloadingRef = useRef(false)
   const listRef = useRef(null)
   const waitingRef = useRef(null)
   const draftRef = useRef('')
   const startedRef = useRef(false)
-  const scrollToNewRef = useRef(false)
+  const followRef = useRef(false)
+  const sendingRef = useRef(false)
+  const controllerRef = useRef(null)
+  const keyRef = useRef(0)
 
   const focusComposer = useCallback(() => {
     if (composerRef.current) {
@@ -88,6 +105,14 @@ export default function App() {
   }, [loadCapabilities, startConversation])
 
   useEffect(() => {
+    return () => {
+      if (controllerRef.current) {
+        controllerRef.current.abort()
+      }
+    }
+  }, [])
+
+  useEffect(() => {
     if (conversation.status === 'ready') {
       focusComposer()
     }
@@ -100,10 +125,16 @@ export default function App() {
   }, [sending])
 
   useEffect(() => {
-    if (!scrollToNewRef.current || !listRef.current) {
+    if (reloadFailed) {
+      scrollIntoView(reloadErrorRef.current, 'nearest')
+    }
+  }, [reloadFailed])
+
+  useEffect(() => {
+    if (!followRef.current || !listRef.current) {
       return
     }
-    scrollToNewRef.current = false
+    followRef.current = false
     const articles = listRef.current.querySelectorAll('article')
     scrollIntoView(articles[articles.length - 1], 'start')
   }, [messages])
@@ -120,6 +151,28 @@ export default function App() {
       return false
     }
     return list.scrollHeight - list.scrollTop - list.clientHeight < 24
+  }
+
+  function nextKey() {
+    keyRef.current += 1
+    return `local-${keyRef.current}`
+  }
+
+  function abortActive() {
+    if (controllerRef.current) {
+      controllerRef.current.abort()
+      controllerRef.current = null
+    }
+    sendingRef.current = false
+    setSending(false)
+  }
+
+  function finishSend(controller) {
+    if (controllerRef.current === controller) {
+      controllerRef.current = null
+    }
+    sendingRef.current = false
+    setSending(false)
   }
 
   function retryCapabilities() {
@@ -139,27 +192,45 @@ export default function App() {
     focusComposer()
   }
 
-  async function reloadConversation(id, scrollToNew) {
+  async function reloadConversation() {
+    if (reloadingRef.current || sendingRef.current) {
+      return
+    }
+    reloadingRef.current = true
+    setReloading(true)
+    setReloadFailed(false)
+    focusComposer()
     try {
-      const data = await getConversation(id)
-      scrollToNewRef.current = scrollToNew
+      const data = await getConversation(conversation.id)
       setMessages(data.messages)
       setPendingContent(null)
       setListError(null)
-      return data.messages
     } catch (error) {
       if (statusOf(error) === 404) {
         setPendingContent(null)
         setListError({ kind: 'notFound' })
       } else {
-        setListError({ kind: 'reload' })
+        setReloadFailed(true)
       }
-      return null
     }
+    reloadingRef.current = false
+    setReloading(false)
+    focusComposer()
+  }
+
+  function updateMessage(key, changes) {
+    setMessages((current) => current.map((message) => (message.key === key ? { ...message, ...changes } : message)))
   }
 
   async function send(content) {
+    if (sendingRef.current || reloadingRef.current) {
+      return
+    }
+    sendingRef.current = true
+    setReloadFailed(false)
     const id = conversation.id
+    const controller = new AbortController()
+    controllerRef.current = controller
     focusComposer()
     setSending(true)
     setPendingContent(content)
@@ -168,10 +239,13 @@ export default function App() {
     setAnnouncement('')
     let response
     try {
-      response = await sendMessage(id, content)
+      response = await sendMessage(id, content, controller.signal)
     } catch (error) {
+      if (controller.signal.aborted) {
+        return
+      }
       const status = statusOf(error)
-      setSending(false)
+      finishSend(controller)
       if (status === 404) {
         setPendingContent(null)
         setListError({ kind: 'notFound' })
@@ -184,48 +258,86 @@ export default function App() {
       focusComposer()
       return
     }
-    if (draftRef.current === content) {
-      changeDraft('')
-    }
-    try {
-      await readToEnd(response)
-    } catch {
-      setSending(false)
-      setListError({ kind: 'reload' })
+    const userKey = nextKey()
+    const assistantKey = nextKey()
+    let text = ''
+    let sources = null
+    const result = await consumeExchange(response.body, controller.signal, {
+      onMeta(meta) {
+        if (draftRef.current === content) {
+          changeDraft('')
+        }
+        setPendingContent(null)
+        setMessages((current) => [
+          ...current,
+          { key: userKey, id: meta.user_message_id, role: 'user', content: content.trim() },
+          {
+            key: assistantKey,
+            id: meta.assistant_message_id,
+            role: 'assistant',
+            content: '',
+            sources: null,
+            feedback: null,
+            status: 'streaming',
+          },
+        ])
+      },
+      onToken(value) {
+        text += value
+        followRef.current = isListAtBottom()
+        updateMessage(assistantKey, { content: text })
+      },
+      onSources(list) {
+        sources = list
+        followRef.current = isListAtBottom()
+        updateMessage(assistantKey, { sources: list })
+      },
+    })
+    if (result.outcome === 'aborted' || controller.signal.aborted) {
       return
     }
-    const loaded = await reloadConversation(id, isListAtBottom())
-    setSending(false)
-    if (loaded) {
-      const last = loaded.at(-1)
-      if (last && last.role === 'assistant') {
-        setAnnouncement(announcementFor(last))
-      }
+    if (result.outcome === 'done') {
+      followRef.current = isListAtBottom()
+      updateMessage(assistantKey, { content: text, sources, status: undefined })
+      setAnnouncement(announcementFor(text, sources))
+      finishSend(controller)
+      focusComposer()
+      return
     }
-    focusComposer()
+    controller.abort()
+    finishSend(controller)
+    if (result.outcome === 'error') {
+      followRef.current = isListAtBottom()
+      updateMessage(assistantKey, { status: 'error', errorMessage: result.message })
+    } else if (result.afterMeta) {
+      followRef.current = isListAtBottom()
+      updateMessage(assistantKey, { status: 'cut' })
+    } else {
+      setListError({ kind: 'send', content })
+      focusComposer()
+    }
   }
 
   function submit() {
     send(draft)
   }
 
-  async function retryReload() {
-    focusComposer()
-    await reloadConversation(conversation.id, false)
-  }
-
   function newConversation() {
+    abortActive()
     if (listRef.current) {
       listRef.current.focus({ preventScroll: true })
     }
     setMessages([])
     setPendingContent(null)
     setListError(null)
+    setReloadFailed(false)
     setAnnouncement('')
     startConversation()
   }
 
   const ready = conversation.status === 'ready'
+  const lastInterrupted = lastInterruptedIndex(messages)
+  const busy = sending || reloading
 
   return (
     <div className="app">
@@ -234,23 +346,31 @@ export default function App() {
         <p className="notice">{copy['notice.simulated']}</p>
       </header>
       <main className="app-main">
-        <div ref={listRef} className="message-list" tabIndex={-1} aria-busy={sending ? 'true' : undefined}>
+        <div ref={listRef} className="message-list" tabIndex={-1} aria-busy={busy ? 'true' : undefined}>
           <WelcomePanel
             status={capabilities.status}
             data={capabilities.data}
             onRetry={retryCapabilities}
             onExample={applyExample}
-            examplesDisabled={!ready || sending}
+            examplesDisabled={!ready || busy}
           />
-          {messages.map((message) =>
+          {messages.map((message, index) =>
             message.role === 'user' ? (
-              <UserMessage key={message.id} content={message.content} />
+              <UserMessage key={message.key ?? message.id} content={message.content} />
             ) : (
-              <AssistantMessage key={message.id} message={message} />
+              <AssistantMessage
+                key={message.key ?? message.id}
+                message={message}
+                showReload={index === lastInterrupted}
+                reloadDisabled={busy}
+                reloadFailed={index === lastInterrupted && reloadFailed}
+                reloadErrorRef={reloadErrorRef}
+                onReload={reloadConversation}
+              />
             ),
           )}
           {pendingContent !== null && <UserMessage content={pendingContent} />}
-          {sending && <WaitingMessage bubbleRef={waitingRef} />}
+          {sending && pendingContent !== null && <WaitingMessage bubbleRef={waitingRef} />}
           {listError && listError.kind === 'send' && (
             <div className="alert" role="alert">
               <p>{copy['error.send']}</p>
@@ -267,14 +387,6 @@ export default function App() {
               </button>
             </div>
           )}
-          {listError && listError.kind === 'reload' && (
-            <div className="alert" role="alert">
-              <p>{copy['error.streamCut']}</p>
-              <button type="button" onClick={retryReload}>
-                {copy['action.reloadConversation']}
-              </button>
-            </div>
-          )}
         </div>
         <Composer
           inputRef={composerRef}
@@ -283,7 +395,7 @@ export default function App() {
           onSubmit={submit}
           ready={ready}
           preparing={conversation.status === 'creating'}
-          sending={sending}
+          sending={busy}
           createError={conversation.status === 'error'}
           onRetryCreate={retryCreateConversation}
           validationError={validationError}

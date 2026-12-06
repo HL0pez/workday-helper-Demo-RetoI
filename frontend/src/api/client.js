@@ -30,23 +30,11 @@ export function getConversation(id) {
   return requestJson(`/api/conversations/${encodeURIComponent(id)}`)
 }
 
-export function sendMessage(id, content) {
+export function sendMessage(id, content, signal) {
   return request(`/api/conversations/${encodeURIComponent(id)}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content }),
+    signal,
   })
-}
-
-export async function readToEnd(response) {
-  if (!response.body) {
-    return
-  }
-  const reader = response.body.getReader()
-  for (;;) {
-    const { done } = await reader.read()
-    if (done) {
-      return
-    }
-  }
 }
