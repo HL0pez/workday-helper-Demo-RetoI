@@ -19,7 +19,7 @@ La herramienta Bash es Git Bash. Desde PowerShell, `bash` es el bash de WSL: no 
 
 ## Comandos (PowerShell)
 - DB:       docker compose up -d
-- Backend:  cd backend; .\.venv\Scripts\Activate.ps1; alembic upgrade head; uvicorn app.main:app --reload
+- Backend:  cd backend; .\.venv\Scripts\Activate.ps1; alembic upgrade head; uvicorn app.main:app --reload --port 8001
 - Frontend: cd frontend; npm run dev
 - Harness:  .\scripts\run-evals.ps1   (-Postgres agrega las pruebas de migraciones sobre workday_test)
 

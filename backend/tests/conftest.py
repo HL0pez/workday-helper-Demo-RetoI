@@ -44,6 +44,18 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason=reason))
 
 
+@pytest.fixture(autouse=True)
+def stream_delay_zero(monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setenv("STREAM_DELAY_MS", "0")
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        get_settings.cache_clear()
+
+
 @pytest.fixture(scope="session")
 def test_database_url():
     from pydantic import ValidationError

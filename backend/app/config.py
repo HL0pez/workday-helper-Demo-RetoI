@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -20,6 +21,7 @@ class Settings(BaseSettings):
     postgres_port: int = 5433
     postgres_db: str = "workday"
     postgres_test_db: str = "workday_test"
+    stream_delay_ms: int = Field(default=0, ge=0)
 
     def database_url(self, database: str | None = None) -> URL:
         return URL.create(

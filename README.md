@@ -6,7 +6,7 @@ Chatbot web inspirado en el proyecto de Megalabs que orienta a los empleados sob
 
 ## Estado
 
-Etapa 2 (datos y guías de UX) completa, pendiente de aprobación. Etapas 0 y 1 cerradas. El chatbot todavía no está implementado.
+Etapa 4 (simulador y streaming SSE en el backend) completa, pendiente de aprobación. Etapas 0 a 3 cerradas. La interfaz web todavía no está implementada.
 
 ## Plan por etapas
 
@@ -30,7 +30,28 @@ No se avanza de etapa sin aprobación explícita.
 Copy-Item .env.example .env
 ```
 
-Editá `.env` con tus valores locales. Ese archivo está en `.gitignore` y los hooks impiden que Claude Code lo lea.
+Editá `.env` con tus valores locales. Ese archivo está en `.gitignore` y los hooks impiden que Claude Code lo lea. Usá `POSTGRES_HOST=127.0.0.1` y no `localhost`: PostgreSQL se publica solo en la interfaz IPv4 de loopback, y `localhost` prueba primero IPv6, lo que agrega unos segundos a cada conexión.
+
+`STREAM_DELAY_MS` (opcional, en `.env`) controla la demora simulada entre fragmentos de la respuesta. Los tests la fuerzan a 0.
+
+## Levantar el backend
+
+El backend usa el puerto **8001** (el 8000 suele estar ocupado por Docker Desktop o WSL).
+
+```powershell
+docker compose up -d
+cd backend
+.\.venv\Scripts\Activate.ps1
+alembic upgrade head
+uvicorn app.main:app --reload --port 8001
+```
+
+La documentación interactiva (Swagger) queda en http://127.0.0.1:8001/docs.
+
+## Limitaciones conocidas
+
+- **Feedback concurrente:** dos `PUT /api/messages/{id}/feedback` simultáneos sobre un mensaje que todavía no tiene feedback pueden chocar con la restricción `UNIQUE` de `message_id`. Uno se guarda y el otro responde 500. En el uso normal (una persona calificando una respuesta) no ocurre, y no se resuelve en esta PoC.
+- **Mensajes concurrentes en una misma conversación:** el orden cronológico se garantiza asignando a cada intercambio un `created_at` posterior al último mensaje guardado. Dos envíos simultáneos a la misma conversación podrían recibir el mismo instante. La UI envía un mensaje por vez, así que no se resuelve en esta PoC.
 
 ## Dependencias y vulnerabilidades conocidas
 
@@ -42,7 +63,7 @@ Editá `.env` con tus valores locales. Ese archivo está en `.gitignore` y los h
 .\scripts\run-evals.ps1
 ```
 
-En la etapa 0 solo ejecuta las pruebas de hooks (`.claude/hooks/tests/Test-Hooks.ps1`, 104 casos que verifican código de salida y motivo de bloqueo).
+Ejecuta las pruebas de hooks (`.claude/hooks/tests/Test-Hooks.ps1`), del backend (pytest) y del frontend (Vitest). Las pruebas de etapas posteriores a la actual quedan pendientes. Con `-Postgres` agrega las pruebas sobre `workday_test` (la base tiene que estar levantada) y con `-Suite` ejecuta una sola suite.
 
 ## Hooks de Claude Code
 

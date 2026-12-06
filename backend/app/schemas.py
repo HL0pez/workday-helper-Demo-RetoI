@@ -1,8 +1,8 @@
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 Rating = Literal["positive", "negative"]
 
@@ -32,13 +32,24 @@ class FeedbackSummaryOut(BaseModel):
     comment: str | None
 
 
+class SourceOut(BaseModel):
+    title: str
+    url: None
+    excerpt: str
+    is_example: Literal[True]
+
+
+class MessageIn(BaseModel):
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
 class MessageOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
     role: Literal["user", "assistant"]
     content: str
-    sources: Any | None
+    sources: list[SourceOut] | None
     created_at: datetime
     feedback: FeedbackSummaryOut | None
 

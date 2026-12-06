@@ -106,13 +106,36 @@ Decisiones de la etapa 3:
 
 | ID | P | Criterio |
 |---|---|---|
-| AC-4.1 | E | `POST /api/conversations/{id}/messages` → 200 `text/event-stream` con el formato y el orden del contrato. |
-| AC-4.2 | E | 422 JSON antes del stream si `content` tiene 0 o más de 1000 caracteres sin contar los espacios de los extremos; 404 si la conversación no existe. |
-| AC-4.3 | E | Los mensajes del usuario y del asistente se persisten en un solo commit antes de `meta`; los IDs de `meta` y `done` coinciden con los guardados. |
-| AC-4.4 | E | El simulador es determinístico, normaliza minúsculas y tildes, y si no hay tema responde con el respaldo y `sources` vacío. |
-| AC-4.5 | E | Cada Source tiene `url` nulo e `is_example` verdadero. |
-| AC-4.6 | A | Una desconexión durante el stream no borra la respuesta almacenada. |
-| AC-4.7 | A | El JSON de los eventos lleva los caracteres no ASCII sin escapar. |
+| AC-4.1 | E | `POST /api/conversations/{id}/messages` → 200 con `content-type` `text/event-stream` y eventos `event: <nombre>\ndata: <json>\n\n` en el orden del contrato: un `meta`, uno o más `token`, un `sources` y un `done` con el mismo `assistant_message_id` que `meta`, tanto para un tema como para el respaldo. `app.sse.format_event(name, data)` devuelve exactamente `event: <name>\ndata: <json ensure_ascii=False>\n\n` como `str`. |
+| AC-4.2 | E | 422 JSON (`application/json`, con `detail`, sin stream) y sin persistir nada si `content` falta, es `null`, está vacío, tiene solo espacios o tiene más de 1000 caracteres tras recortar los espacios de los extremos. 1000 caracteres con espacios en los extremos y 1 carácter son válidos, y se persiste el texto recortado. UUID de conversación inexistente → 404 JSON sin persistir nada. |
+| AC-4.3 | E | Antes de emitir `meta`, el backend persiste el mensaje del usuario y el del asistente en un único commit: al momento en que el stream fragmenta la respuesta (después de `meta`) los dos mensajes ya están en la base; hay exactamente un commit por intercambio; los IDs de `meta` y `done` son los guardados; el contenido del asistente es la concatenación de los `token` y es igual a `simulate(content).text`; las `sources` guardadas son iguales al evento `sources`; el usuario se guarda con `sources` nulo. Si el commit falla, la respuesta no es un stream (5xx, sin eventos) y no queda ningún mensaje. |
+| AC-4.4 | E | `app.simulator`: `normalize` pasa a minúsculas y quita tildes (la ñ puede quedar como `n` o `ñ`); `simulate` elige el tema de `app.content.TOPICS` por palabras clave sobre el texto normalizado (cada keyword selecciona su tema; mayúsculas y tildes no importan; cada tema es alcanzable desde los `EXAMPLES`) y devuelve `text` igual a su `answer` y `sources` iguales a sus fuentes; sin coincidencia devuelve `FALLBACK_ANSWER` con `sources == []`; es determinístico, también por la API. `split_into_chunks` devuelve al menos un fragmento `str`, su concatenación es exactamente el texto, es determinístico y parte en más de un fragmento la respuesta de cada tema. |
+| AC-4.5 | E | Cada Source tiene exactamente `title`, `url` nulo, `excerpt` e `is_example` verdadero, en el evento `sources` y en `GET /api/conversations/{id}`, y valida contra `app.schemas.SourceOut`. `SourceOut` y `MessageOut.sources` rechazan una fuente con `url` no nulo, `is_example` falso o sin `title`/`excerpt`; `MessageOut` acepta `sources` nulo o lista vacía. |
+| AC-4.6 | A | Si el cliente lee `meta` y cierra el stream, `GET` muestra el intercambio completo (contenido del asistente y fuentes iguales a los del simulador). |
+| AC-4.7 | A | El cuerpo del stream es UTF-8 válido y lleva los caracteres no ASCII sin escapar (sin `\u00..`); el texto del usuario con tildes, ñ, signos de apertura y comillas vuelve igual en `GET`. |
+| AC-4.8 | E | Orden cronológico: varios intercambios seguidos en la misma conversación aparecen en `GET` como usuario/asistente alternados en el orden de envío, con `created_at` estrictamente creciente; los intercambios de otra conversación no se intercalan. |
+| AC-4.9 | E | Recuperación: tras un intercambio, `GET` devuelve exactamente dos mensajes con la forma del contrato, con los IDs de `meta`, el contenido enviado (recortado) para el usuario con `sources` nulo, y para el asistente el contenido y las `sources` emitidos (lista vacía en el respaldo), sin feedback. |
+| AC-4.10 | A | El PUT de feedback sobre el mensaje del asistente generado responde 200 y el feedback aparece en `GET`; sobre el mensaje del usuario generado responde 422 JSON. |
+| AC-4.11 | E | Si falla la generación del stream después de `meta` (`app.sse.split_into_chunks` lanza una excepción), la secuencia es `meta`, `error` (`{"message": str}` no vacío) y el stream cierra con 200 `text/event-stream`; los dos mensajes quedan persistidos y se ven en `GET`. |
+| AC-4.12 | E | `Settings.stream_delay_ms: int` se lee de `STREAM_DELAY_MS`; en los tests vale 0. Con `STREAM_DELAY_MS=40` y 5 fragmentos, el intercambio tarda al menos la mitad de 4 × 40 ms (cota inferior, sin mockear `asyncio.sleep`). |
+| AC-4.13 | E | Postgres (`workday_test`): un intercambio completo queda persistido con `timestamptz` y el usuario antes que el asistente; las `sources` (JSON, también la lista vacía del respaldo, guardada como arreglo JSON) y el texto UTF-8 se recuperan iguales; varios intercambios seguidos mantienen el orden con `created_at` estrictamente creciente. |
+
+Decisiones de la etapa 4:
+
+- `STREAM_DELAY_MS=0` en los tests: `conftest.py` la define a nivel de módulo (antes de importar la app) y además una fixture `autouse` (`stream_delay_zero`) la fija con `monkeypatch.setenv` y llama a `get_settings.cache_clear()` antes y después de cada test. Requisito para backend: leer la configuración en cada request con `get_settings()` (directo o con `Depends(get_settings)`), nunca guardarla en una variable de módulo al importar.
+- La demora se aplica entre `token` consecutivos (al menos N−1 esperas de `stream_delay_ms` para N fragmentos). Se usa una cota inferior holgada (50 %) porque en Windows `asyncio.sleep` puede despertar hasta un tic de reloj (~15,6 ms) antes.
+- Los tests de AC-4.3 (antes de `meta`), AC-4.11 y AC-4.12 reemplazan `app.sse.split_into_chunks` con `monkeypatch`: el generador debe llamarlo por su nombre en el módulo `app.sse`, después de emitir `meta` y dentro del `try` que emite `error`.
+- El commit único y la falla de commit se prueban con eventos de SQLAlchemy (`after_commit`, `before_commit`) sobre la sesión inyectada por `get_db`, sin mocks del endpoint. El endpoint debe usar la sesión de `get_db` y llamar a `commit` una sola vez por intercambio.
+- El `TestClient` de Starlette junta el cuerpo completo antes de devolverlo, así que AC-4.6 comprueba el resultado de cerrar después de `meta` pero no una desconexión real a mitad del stream. Verificación manual pendiente: cortar el stream desde el navegador o con `curl` y recargar la conversación.
+- Las respuestas esperadas se toman de `app.content` y de `app.simulator.simulate`, no se copian en los tests.
+- `test_ac_4_5_message_schema_accepts_null_and_empty_sources` ya pasa con el esquema actual (`sources: Any | None`): protege contra una regresión al tipar `sources`.
+- Coincidencia de keywords: backend eligió palabra completa (no subcadena). Es compatible con el contrato ("busca palabras clave en el texto normalizado") y con `content.py` (todos los temas son alcanzables desde los `EXAMPLES`). Consecuencia: los plurales que no están como keyword (`recibos`, `facturas`, `comprobantes`, `certificados medicos`) caen en el respaldo. Los tests no fijan palabra completa ni subcadena: solo exigen que cada keyword seleccione su tema, también junto a signos de puntuación.
+- Casos adicionales del cierre: `content` no string → 422 (AC-4.2); el generador no usa la sesión después del commit (AC-4.3); un texto con keywords de dos temas devuelve un tema completo y estable (AC-4.4); keywords junto a puntuación (AC-4.4); un intercambio queda después de un mensaje guardado con un reloj posterior (AC-4.8, base = max(ahora, último + 1 µs)).
+
+Verificaciones manuales pendientes de la etapa 4:
+
+1. Desconexión real a mitad del stream (AC-4.6): con `STREAM_DELAY_MS` alto (por ejemplo 500) en el `.env` de desarrollo, enviar un mensaje con `curl -N` (o desde el navegador), cortar después de los primeros `token` y luego `GET /api/conversations/{id}`: la respuesta del asistente debe verse completa y el servidor no debe registrar errores no manejados.
+2. Latencia visible: con `STREAM_DELAY_MS` mayor que 0, los `token` llegan espaciados en `curl -N` (sin buffering intermedio).
 
 ### Etapa 5: UI base
 
@@ -155,7 +178,7 @@ Decisiones de la etapa 3:
 | 1 | 8 | 2 |
 | 2 | 8 | 3 |
 | 3 | 5 | 1 |
-| 4 | 5 | 2 |
+| 4 | 10 | 3 |
 | 5 | 3 | 1 |
 | 6 | 3 | 1 |
 | 7 | 2 | 1 |
@@ -163,14 +186,14 @@ Decisiones de la etapa 3:
 
 ## Matriz de trazabilidad
 
-Estados: **Aprobado**, **Fallido**, **Pendiente (etapa N)**, **Verificación manual**. Última ejecución: 2026-12-06, etapa actual 3, cierre de la etapa 3 (aprobadas/fallidas/pendientes/Req.Postgres). `.\scripts\run-evals.ps1 -Postgres`: hooks 104/0/0/0, backend 261/0/1/0 (suite backend 378 s), frontend 40/0/0/0, PASS. `.\scripts\run-evals.ps1`: hooks 104/0/0/0, backend 234/0/1/27 (suite backend 1,7 s), frontend 40/0/0/0, PASS. Paso RED de la etapa 3: backend 220/35/1/0, FAIL esperado por falta de `app.main`. Cierre de la etapa 2 (etapa actual 2): `-Postgres` hooks 104/0/0/0, backend 214/0/2/0, frontend 40/0/0/0, PASS.
+Estados: **Aprobado**, **Fallido**, **Pendiente (etapa N)**, **Verificación manual**. Última ejecución: 2026-12-06, etapa actual 4, cierre de la etapa 4 (aprobadas/fallidas/pendientes/Req.Postgres). `.\scripts\run-evals.ps1 -Postgres` (con `POSTGRES_HOST=127.0.0.1`): hooks 104/0/0/0, backend 388/0/0/0, frontend 40/0/0/0, PASS. `.\scripts\run-evals.ps1`: hooks 104/0/0/0, backend 358/0/0/30, frontend 40/0/0/0, PASS. Incluye 11 casos adicionales del cierre. Paso RED de la etapa 4 (aprobadas/fallidas/pendientes/Req.Postgres). `.\scripts\run-evals.ps1`: hooks 104/0/0/0, backend 235/112/0/30, frontend 40/0/0/0, FAIL esperado. `.\scripts\run-evals.ps1 -Postgres`: hooks 104/0/0/0, backend 262/115/0/0, frontend 40/0/0/0, FAIL esperado. Todos los fallos son de tests de la etapa 4 y se deben a la ausencia de la funcionalidad (`app.simulator` y `app.sse` inexistentes, `SourceOut` y `stream_delay_ms` faltantes, ruta de mensajes inexistente → 404); las etapas 1 a 3 siguen en verde. Cierre de la etapa 3 (etapa actual 3) (aprobadas/fallidas/pendientes/Req.Postgres). `.\scripts\run-evals.ps1 -Postgres`: hooks 104/0/0/0, backend 261/0/1/0 (suite backend 378 s), frontend 40/0/0/0, PASS. `.\scripts\run-evals.ps1`: hooks 104/0/0/0, backend 234/0/1/27 (suite backend 1,7 s), frontend 40/0/0/0, PASS. Paso RED de la etapa 3: backend 220/35/1/0, FAIL esperado por falta de `app.main`. Cierre de la etapa 2 (etapa actual 2): `-Postgres` hooks 104/0/0/0, backend 214/0/2/0, frontend 40/0/0/0, PASS.
 
 | Criterio | Test(s) | Estado |
 |---|---|---|
 | AC-1.1 | Ejecución de `.\scripts\run-evals.ps1` (resumen por suite y código de salida; verificado también el camino FAIL con una etapa mayor) | Aprobado |
 | AC-1.2 | `.claude/hooks/tests/Test-Hooks.ps1` (104/104) | Aprobado |
 | AC-1.3 | `backend/tests/test_stage_mechanism.py::test_ac_1_3_*`; `frontend/src/test/stage.test.js` (`AC-1.3 ...`); salteo observado en `test_api_health.py` y `test_stream_order.py` | Aprobado |
-| AC-1.4 | `backend/tests/test_environment.py::test_ac_1_4_stream_delay_is_zero_in_tests` | Aprobado |
+| AC-1.4 | `backend/tests/test_environment.py::test_ac_1_4_stream_delay_is_zero_in_tests`; fixture `autouse` `stream_delay_zero` (etapa 4) | Aprobado |
 | AC-1.5 | `backend/tests/test_db_guard.py::test_ac_1_5_*` | Aprobado |
 | AC-1.6 | `backend/tests/test_sse_support.py::test_ac_1_6_*` | Aprobado |
 | AC-1.7 | `backend/tests/test_chunks_support.py::test_ac_1_7_*` | Aprobado |
@@ -194,8 +217,19 @@ Estados: **Aprobado**, **Fallido**, **Pendiente (etapa N)**, **Verificación man
 | AC-3.4 | `test_api_conversations.py::test_ac_3_4_*` | Aprobado |
 | AC-3.5 | `test_api_feedback.py::test_ac_3_5_*`; `test_api_postgres.py::test_ac_3_5_*` (postgres) | Aprobado |
 | AC-3.6 | `test_api_errors.py::test_ac_3_6_*` (404 de conversación y de mensaje; 422 por mensaje del usuario, `rating` faltante o inválido y `comment` largo) | Aprobado |
-| AC-4.1 | `backend/tests/test_stream_order.py::test_ac_4_1_message_stream_follows_contract_format_and_order` | Pendiente (etapa 4) |
-| AC-4.2 a AC-4.7 | Test a escribir en etapa 4 | Pendiente (etapa 4) |
+| AC-4.1 | `test_stream_order.py::test_ac_4_1_message_stream_follows_contract_format_and_order`; `test_messages_api.py::test_ac_4_1_*`; `test_sse_format.py::test_ac_4_1_*` | Aprobado |
+| AC-4.2 | `test_messages_api.py::test_ac_4_2_*` (422 parametrizado, `content` no string, bordes válidos, 404 con control de ruta existente) | Aprobado |
+| AC-4.3 | `test_messages_api.py::test_ac_4_3_*` (IDs, simulador, persistencia antes de `meta`, commit único, sin uso de la sesión después del commit, commit fallido) | Aprobado |
+| AC-4.4 | `test_simulator.py::test_ac_4_4_*` (incluye keywords junto a puntuación y keywords de dos temas); `test_messages_api.py::test_ac_4_4_*` | Aprobado |
+| AC-4.5 | `test_messages_api.py::test_ac_4_5_*` | Aprobado |
+| AC-4.6 | `test_messages_api.py::test_ac_4_6_disconnect_after_meta_keeps_the_complete_answer` | Aprobado (test); desconexión real: Verificación manual pendiente |
+| AC-4.7 | `test_messages_api.py::test_ac_4_7_*`; `test_sse_format.py::test_ac_4_7_*` | Aprobado |
+| AC-4.8 | `test_messages_api.py::test_ac_4_8_*` (incluye mensaje previo con reloj posterior); `test_messages_postgres.py::test_ac_4_13_postgres_consecutive_exchanges_keep_order` (postgres) | Aprobado |
+| AC-4.9 | `test_messages_api.py::test_ac_4_9_*` | Aprobado |
+| AC-4.10 | `test_messages_api.py::test_ac_4_10_*` | Aprobado |
+| AC-4.11 | `test_messages_api.py::test_ac_4_11_failure_after_meta_emits_error_and_keeps_messages` | Aprobado |
+| AC-4.12 | `test_messages_api.py::test_ac_4_12_*`; fixture `stream_delay_zero` en `conftest.py`; `test_environment.py::test_ac_1_4_*` | Aprobado |
+| AC-4.13 | `test_messages_postgres.py::test_ac_4_13_*` (postgres) | Aprobado |
 | AC-5.1 a AC-5.4 | Test a escribir en etapa 5 | Pendiente (etapa 5) |
 | AC-6.1 a AC-6.4 | Test a escribir en etapa 6 | Pendiente (etapa 6) |
 | AC-7.1 a AC-7.3 | Test a escribir en etapa 7 | Pendiente (etapa 7) |
