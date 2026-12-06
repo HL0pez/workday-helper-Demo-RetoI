@@ -30,7 +30,7 @@ DISCLAIMER: str = (
 TOPICS: list[dict] = [
     {
         "id": "vacation_request",
-        "keywords": ["vacaciones", "dias libres", "licencia anual", "descanso anual"],
+        "keywords": ["vacaciones", "dias libres", "licencia anual", "licencias anuales", "descanso anual"],
         "answer": (
             "Para solicitar vacaciones, en general los pasos son estos:\n"
             "1. Entrá a Workday y buscá la opción de ausencias o tiempo libre.\n"
@@ -57,7 +57,17 @@ TOPICS: list[dict] = [
     },
     {
         "id": "payslip",
-        "keywords": ["recibo de sueldo", "recibo", "sueldo", "salario", "liquidacion"],
+        "keywords": [
+            "recibo de sueldo",
+            "recibo",
+            "recibos",
+            "sueldo",
+            "sueldos",
+            "salario",
+            "salarios",
+            "liquidacion",
+            "liquidaciones",
+        ],
         "answer": (
             "Para ver tu recibo de sueldo, en general podés seguir estos pasos:\n"
             "1. Entrá a Workday y abrí la sección de pagos o compensación.\n"
@@ -77,7 +87,19 @@ TOPICS: list[dict] = [
     },
     {
         "id": "personal_data_update",
-        "keywords": ["datos personales", "direccion", "domicilio", "telefono", "cuenta bancaria", "contacto de emergencia"],
+        "keywords": [
+            "datos personales",
+            "direccion",
+            "direcciones",
+            "domicilio",
+            "domicilios",
+            "telefono",
+            "telefonos",
+            "cuenta bancaria",
+            "cuentas bancarias",
+            "contacto de emergencia",
+            "contactos de emergencia",
+        ],
         "answer": (
             "Para actualizar tus datos personales, en general los pasos son estos:\n"
             "1. Entrá a Workday y abrí tu perfil.\n"
@@ -103,7 +125,19 @@ TOPICS: list[dict] = [
     },
     {
         "id": "expense_report",
-        "keywords": ["gasto", "gastos", "rendir", "rindo", "reembolso", "viaticos", "comprobante", "factura"],
+        "keywords": [
+            "gasto",
+            "gastos",
+            "rendir",
+            "rindo",
+            "reembolso",
+            "reembolsos",
+            "viaticos",
+            "comprobante",
+            "comprobantes",
+            "factura",
+            "facturas",
+        ],
         "answer": (
             "Para rendir un gasto, en general podés seguir estos pasos:\n"
             "1. Entrá a Workday y abrí la sección de gastos.\n"
@@ -124,7 +158,16 @@ TOPICS: list[dict] = [
     },
     {
         "id": "sick_leave",
-        "keywords": ["enfermedad", "enfermo", "enferma", "certificado medico", "licencia medica"],
+        "keywords": [
+            "enfermedad",
+            "enfermedades",
+            "enfermo",
+            "enferma",
+            "certificado medico",
+            "certificados medicos",
+            "licencia medica",
+            "licencias medicas",
+        ],
         "answer": (
             "Para avisar una licencia por enfermedad, en general los pasos son estos:\n"
             "1. Avisá a tu responsable lo antes posible por el canal habitual.\n"

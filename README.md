@@ -6,7 +6,7 @@ Chatbot web inspirado en el proyecto de Megalabs que orienta a los empleados sob
 
 ## Estado
 
-Etapa 4 (simulador y streaming SSE en el backend) completa, pendiente de aprobación. Etapas 0 a 3 cerradas. La interfaz web todavía no está implementada.
+Etapa 5 (interfaz web base) completa, pendiente de aprobación. Etapas 0 a 4 cerradas. En esta etapa la UI espera la respuesta completa y la muestra al terminar; el streaming progresivo llega en la etapa 6 y el guardado del feedback en la 7.
 
 ## Plan por etapas
 
@@ -47,6 +47,18 @@ uvicorn app.main:app --reload --port 8001
 ```
 
 La documentación interactiva (Swagger) queda en http://127.0.0.1:8001/docs.
+
+## Levantar el frontend
+
+Con el backend corriendo en el puerto 8001, en otra terminal:
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Abrí http://localhost:5173. Vite reenvía las llamadas a `/api` hacia `http://127.0.0.1:8001`.
 
 ## Limitaciones conocidas
 

@@ -26,7 +26,7 @@ De arriba hacia abajo:
 ### 2.2 Panel de bienvenida
 - Se arma con `GET /api/capabilities`: título `welcome.title`, introducción `welcome.intro`, lista `capabilities` bajo `welcome.capabilitiesHeading`, lista `limitations` bajo `welcome.limitationsHeading`, `examples` como botones bajo `welcome.examplesHeading` y `disclaimer` en un párrafo destacado al final.
 - Es el primer elemento de la lista de mensajes y se desplaza con la conversación; no se oculta ni se colapsa (menos estado que manejar).
-- Cada ejemplo es un `<button>`. Al activarlo, **copia el texto en el área de texto y le pone el foco**; no envía. La persona puede editarlo y enviarlo con Enter o "Enviar".
+- Cada ejemplo es un `<button>`. Al activarlo, **copia el texto en el área de texto (reemplaza lo que hubiera) y le pone el foco**; no envía. La persona puede editarlo y enviarlo con Enter o "Enviar".
 - Fundamento: HAX G1 (qué puede hacer el sistema), HAX G2 (limitaciones a la vista), NN/g H6 (ejemplos en lugar de adivinar qué preguntar), HAX G7 (invocación eficiente), PAIR Feedback + Control (el ejemplo no se envía sin que la persona decida).
 
 ### 2.3 Mensajes
@@ -51,7 +51,10 @@ Reglas:
 - Hay como máximo **un stream activo**. El envío se bloquea desde el clic hasta `done`, `error` o el corte del stream.
 - Los controles de feedback aparecen solo en respuestas completas (recibieron `done` o vienen de `GET /api/conversations/{id}`).
 - Mientras hay un stream, la lista de mensajes lleva `aria-busy="true"`.
-- Durante el streaming se hace scroll automático al final solo si la persona ya estaba al final; si subió a leer, no se la mueve.
+- Al enviar, la lista se desplaza para mostrar el mensaje del usuario y la burbuja de espera: la persona acaba de actuar y tiene que ver el efecto, aunque el panel de bienvenida ocupe toda la pantalla. El foco no se mueve.
+- Durante el streaming, y al completar la respuesta, se hace scroll automático solo si la persona ya estaba al final; si subió a leer, no se la mueve. Si la respuesta es más alta que el espacio visible, se muestra su comienzo.
+- El encabezado y el compositor fijos no deben tapar el elemento con foco ni el final de la lista (WCAG 2.4.11).
+- Etapa 5 (envío simplificado): no hay estado de streaming. El 200 del `POST` equivale a `meta` (el backend guarda el intercambio antes de responder), se consume el cuerpo completo y la lista se redibuja con `GET /api/conversations/{id}`.
 - No hay botón para detener la respuesta: el contrato no lo contempla y las respuestas simuladas son cortas.
 - Fundamento: NN/g H1 (visibilidad del estado), HAX G3 y PAIR Feedback + Control (no interrumpir la lectura), NN/g H5 (bloquear envíos dobles evita mensajes duplicados).
 
@@ -91,6 +94,7 @@ Clave para elegir la acción: según el contrato, el backend guarda el mensaje d
 | 422 de validación al enviar | Compositor | `error.validation` | Sin reintento automático: el texto queda en el área para corregirlo. Normalmente no ocurre porque la validación local lo evita (sección 7). |
 | Evento SSE `error` | En la burbuja del asistente | `error.stream` y, debajo, el `message` recibido en tono secundario | `action.reloadConversation`: `GET /api/conversations/{id}` y se redibuja el historial. Se conserva el texto parcial con la marca `message.incomplete` hasta recargar. |
 | Stream cortado sin `done` ni `error` | En la burbuja del asistente | `error.streamCut` | `action.reloadConversation`, igual que el caso anterior. Si el corte fue antes de `meta`, se trata como "API caída al enviar". |
+| Etapa 5: falla la lectura del cuerpo o el `GET` posterior (red o 5xx) después del 200 | Lista de mensajes, debajo del mensaje del usuario | `error.streamCut` | `action.reloadConversation`. El mensaje del usuario sigue visible hasta que la recarga funcione. Un 404 en ese `GET` se trata como "404 de conversación". |
 | Fallo al guardar feedback (red, 5xx) | Junto a los controles de feedback | `error.feedback` | `action.retry`: repite el mismo `PUT`. La selección anterior confirmada se mantiene visible. |
 | 404 al guardar feedback | Junto a los controles | `error.feedbackNotFound` | `action.reloadConversation`. |
 | 422 al guardar feedback | Junto al comentario | `error.feedbackValidation` | El comentario queda en el campo para corregirlo. |
@@ -105,7 +109,7 @@ Fundamento: NN/g H9 (lenguaje claro, causa y salida), PAIR Errors + Graceful Fai
 - Vacío o solo espacios: "Enviar" deshabilitado y Enter no hace nada; no se muestra mensaje de error (es el estado normal antes de escribir).
 - Más de 1000: el contador cambia a color de error **y** aparece el texto `composer.tooLong` (en un contenedor con `role="alert"`); "Enviar" queda deshabilitado. No se usa `maxlength` para no cortar texto pegado sin aviso.
 - Se envía el texto tal como lo escribió la persona; la validación solo decide si se puede enviar.
-- Al enviar con éxito (al recibir `meta`) se vacía el área de texto. Si falla antes de `meta`, el texto se conserva.
+- Al enviar con éxito (al recibir `meta`, o el 200 en la etapa 5) se vacía el área de texto **solo si su contenido sigue siendo el texto enviado**; si la persona lo editó mientras esperaba, se conserva lo nuevo. Si falla antes de `meta`, el texto se conserva.
 - Fundamento: NN/g H5 (prevenir el 422 antes de que ocurra), NN/g H1 (el contador muestra el límite), HAX G2.
 
 ## 8. Feedback sobre las respuestas
@@ -130,7 +134,8 @@ Fundamento: NN/g H9 (lenguaje claro, causa y salida), PAIR Errors + Graceful Fai
 
 ### Foco
 - Al quedar lista la conversación, el foco va al área de texto.
-- Después de enviar, el foco **se queda** en el área de texto (no salta a la respuesta).
+- Después de enviar, el foco **se queda** en el área de texto (no salta a la respuesta). Si se envió con el botón "Enviar", el foco pasa al área de texto en el momento del envío.
+- Cuando el botón que tenía el foco desaparece o se deshabilita (por ejemplo, un `action.retry` o `action.retrySend` al activarse), el foco va al área de texto si está habilitada; nunca queda en `body`.
 - Al activar un ejemplo, el foco va al área de texto con el ejemplo cargado.
 - Al abrir el comentario de feedback, el foco va a su área de texto; al guardar o cancelar, vuelve al botón `feedback.addComment` (o al de la calificación).
 - Al recuperarse de un error, el foco va al área de texto del compositor; si la acción recargó o creó la conversación, también.
