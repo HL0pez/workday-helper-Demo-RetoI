@@ -8,7 +8,7 @@ El guion de la presentación está en [docs/demo.md](docs/demo.md).
 
 ## Estado
 
-Las etapas 0 a 8 están completas. La etapa 8 (cierre y revisión final) está pendiente de la aprobación definitiva. La aplicación:
+Las etapas 0 a 8 están completas y aprobadas. Después del cierre se agregó la ejecución de toda la aplicación en contenedores ([Ejecución con Docker](#ejecución-con-docker-todo-en-contenedores)), sin cambios en la lógica ni en la interfaz. La aplicación:
 
 - muestra capacidades, limitaciones y ejemplos del asistente;
 - responde con texto que aparece progresivamente (streaming SSE) y fuentes ficticias;
@@ -23,7 +23,7 @@ Las etapas 0 a 8 están completas. La etapa 8 (cierre y revisión final) está p
 | Backend (FastAPI) | http://127.0.0.1:8001 | Swagger en http://127.0.0.1:8001/docs |
 | PostgreSQL 16 (Docker) | 127.0.0.1:5433 | Publicado solo en loopback. Base de desarrollo `workday` y de tests `workday_test` |
 
-Los tres servicios escuchan solo en la máquina local.
+Los tres servicios escuchan solo en la máquina local. Los puertos son los mismos si la aplicación corre en contenedores o directamente en Windows. Por eso no se pueden usar las dos formas a la vez: antes de arrancar uvicorn o Vite en Windows, ejecutá `docker compose stop backend frontend`.
 
 ## Requisitos previos (Windows 10/11)
 
@@ -46,8 +46,10 @@ Editá `.env` y cambiá al menos `POSTGRES_PASSWORD`.
 - Dejá `POSTGRES_HOST=127.0.0.1`: con `localhost` cada conexión prueba primero IPv6 y tarda unos segundos más.
 - `STREAM_DELAY_MS` es la demora simulada entre fragmentos de la respuesta, en milisegundos. Para la demo conviene entre 40 y 300. Los tests la fuerzan a 0.
 
+Para usar solo los contenedores alcanza con esto: seguí en [Ejecución con Docker](#ejecución-con-docker-todo-en-contenedores). Para ejecutar directamente en Windows y correr las pruebas, completá la instalación:
+
 ```powershell
-docker compose up -d
+docker compose up -d db
 
 cd backend
 py -3.11 -m venv .venv
@@ -63,9 +65,44 @@ cd ..
 
 La primera vez que se levanta el contenedor, `docker/init/01-create-test-db.sql` crea la base `workday_test`.
 
-## Ejecución
+## Ejecución con Docker (todo en contenedores)
 
-Necesitás dos terminales, con la base ya levantada (`docker compose up -d`).
+Solo hace falta Docker Desktop y el archivo `.env` (ver [Instalación desde cero](#instalación-desde-cero); para esta forma no se necesitan Python, Node, el venv ni `npm ci`). Desde la raíz del repositorio:
+
+```powershell
+docker compose up -d --build
+```
+
+Abrí http://localhost:5174.
+
+Qué levanta:
+
+| Servicio | Imagen | Detalle |
+|---|---|---|
+| `db` | `postgres:16` | El mismo servicio y el mismo volumen `pgdata` de antes: los datos existentes se conservan |
+| `backend` | `backend/Dockerfile` (python:3.11-slim) | Espera a que `db` esté sana, ejecuta `alembic upgrade head` y recién entonces inicia uvicorn. Su healthcheck consulta `/api/health` |
+| `frontend` | `frontend/Dockerfile` (node:20.17-slim) | Servidor de Vite. Arranca cuando `backend` está sano y reenvía `/api` a `http://backend:8001` por la red interna de Docker |
+
+- **Red.** Los contenedores se comunican por la red interna de compose usando el nombre de cada servicio (`db:5432`, `backend:8001`). Al host solo se publican los puertos en `127.0.0.1`.
+- **Credenciales.** No hay credenciales dentro de las imágenes: compose toma los valores de `.env` y los pasa como variables de entorno al iniciar los contenedores. Los `.dockerignore` excluyen `.env`, claves, `.venv`, `node_modules` y los tests. Los procesos corren con un usuario sin privilegios (`appuser` y `node`).
+- **Proxy de Vite.** El destino se toma de la variable `API_PROXY_TARGET`; si no está definida, se usa `http://127.0.0.1:8001`, el valor de la ejecución en Windows.
+
+Comandos útiles:
+
+```powershell
+docker compose ps                         # estado y healthchecks
+docker compose logs -f backend            # migraciones y peticiones
+docker compose up -d                      # aplica un cambio en .env, por ejemplo STREAM_DELAY_MS
+docker compose up -d --build              # reconstruye tras cambiar el código (no hay recarga en caliente)
+docker compose stop backend frontend      # libera 8001 y 5174 para ejecutar en Windows
+docker compose down                       # detiene y elimina los contenedores; el volumen pgdata queda
+```
+
+No uses `docker compose down -v`: borra el volumen y, con él, todas las conversaciones.
+
+## Ejecución directa en Windows
+
+Necesitás dos terminales, con la base ya levantada (`docker compose up -d db`). Si los contenedores de la aplicación están corriendo, primero ejecutá `docker compose stop backend frontend`.
 
 **Terminal 1, backend:**
 ```powershell
@@ -101,6 +138,8 @@ FastAPI (puerto 8001)
    ▼
 PostgreSQL 16 en Docker (puerto 5433): conversations, messages, feedback
 ```
+
+Con `docker compose up -d --build` los tres componentes corren en contenedores. El proxy de Vite apunta a `backend:8001` y el backend se conecta a `db:5432` por la red interna. La arquitectura y el flujo no cambian.
 
 El contrato entre componentes (tablas, endpoints, eventos SSE) está en [docs/contracts.md](docs/contracts.md). Las decisiones de experiencia de uso están en [docs/ux-guidelines.md](docs/ux-guidelines.md).
 
@@ -166,7 +205,8 @@ Cada criterio (AC-x.y) está en [docs/acceptance-criteria.md](docs/acceptance-cr
 - **Mensajes concurrentes en una conversación.** El orden se garantiza asignando a cada intercambio un `created_at` posterior al último mensaje guardado. Dos envíos simultáneos a la misma conversación podrían recibir el mismo instante. La UI envía un mensaje por vez.
 - **Posible duplicado ante un corte previo a `meta`.** El backend guarda el intercambio antes de emitir `meta`. Si la conexión se corta justo después del commit y antes de que llegue `meta`, la UI no puede saber si se guardó y ofrece "Reintentar el envío". Si la persona reintenta, el intercambio queda duplicado. Es poco probable (la ventana es de milisegundos) y no se pierde información; recargar la conversación muestra lo guardado.
 - **Una sola conversación activa por navegador.** No hay historial de conversaciones ni usuarios. Cualquiera que conozca el id de una conversación puede leerla, porque no hay autenticación: esta PoC es solo para uso local.
-- **Configuración.** Cambiar `STREAM_DELAY_MS` requiere reiniciar uvicorn.
+- **Configuración.** Cambiar `STREAM_DELAY_MS` requiere reiniciar uvicorn, o ejecutar `docker compose up -d` si la aplicación corre en contenedores.
+- **Contenedores.** El frontend en contenedor usa el servidor de desarrollo de Vite y no un build servido por un servidor web: es lo más simple y conserva el proxy probado, y alcanza para una demo local. El código se copia en la imagen, así que un cambio requiere `--build`. El harness corre en Windows contra la base del contenedor (`127.0.0.1:5433`), no dentro de los contenedores.
 - **Palabras clave.** Se buscan por palabra completa, con plurales habituales. Variantes no previstas caen en la respuesta de respaldo.
 
 ## Dependencias y vulnerabilidades aceptadas

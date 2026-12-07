@@ -18,7 +18,8 @@ Windows 10. Preferí la herramienta PowerShell (Windows PowerShell 5.1: no hay `
 La herramienta Bash es Git Bash. Desde PowerShell, `bash` es el bash de WSL: no lo invoques.
 
 ## Comandos (PowerShell)
-- DB:       docker compose up -d
+- Todo en contenedores: docker compose up -d --build   (db + backend + frontend; liberar 8001 y 5174 con `docker compose stop backend frontend` antes de correr en Windows)
+- DB:       docker compose up -d db
 - Backend:  cd backend; .\.venv\Scripts\Activate.ps1; alembic upgrade head; uvicorn app.main:app --host 127.0.0.1 --port 8001 --reload
 - Frontend: cd frontend; npm run dev   (http://localhost:5174, proxy /api → 127.0.0.1:8001)
 - Harness:  .\scripts\run-evals.ps1   (-Postgres agrega las pruebas de migraciones sobre workday_test)
