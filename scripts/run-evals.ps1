@@ -4,7 +4,7 @@
     [string]$Suite = 'all'
 )
 
-$CurrentStage = 7
+$CurrentStage = 8
 
 $ErrorActionPreference = 'Continue'
 $root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
