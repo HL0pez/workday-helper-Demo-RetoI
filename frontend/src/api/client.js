@@ -30,6 +30,14 @@ export function getConversation(id) {
   return requestJson(`/api/conversations/${encodeURIComponent(id)}`)
 }
 
+export function putFeedback(messageId, { rating, comment }) {
+  return requestJson(`/api/messages/${encodeURIComponent(messageId)}/feedback`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rating, comment }),
+  })
+}
+
 export function sendMessage(id, content, signal) {
   return request(`/api/conversations/${encodeURIComponent(id)}/messages`, {
     method: 'POST',

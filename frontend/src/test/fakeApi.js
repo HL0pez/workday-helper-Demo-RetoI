@@ -280,7 +280,27 @@ export function createFakeApi() {
       const exchange = persistExchange(call)
       return exchange.response ?? sseResponse(exchange.events)
     },
-    'PUT /api/messages/:id/feedback': () => jsonResponse({ detail: 'no previsto en la etapa 5' }, 500),
+    'PUT /api/messages/:id/feedback': (call) => {
+      let message = null
+      for (const conversation of conversations.values()) {
+        message = conversation.messages.find((item) => item.id === call.param) ?? null
+        if (message) {
+          break
+        }
+      }
+      if (!message) {
+        return jsonResponse({ detail: 'Not Found' }, 404)
+      }
+      const json = call.json ?? {}
+      const rating = json.rating
+      const comment = 'comment' in json ? json.comment : null
+      const validComment = comment === null || (typeof comment === 'string' && [...comment].length <= 500)
+      if (message.role !== 'assistant' || !['positive', 'negative'].includes(rating) || !validComment) {
+        return jsonResponse({ detail: [{ msg: 'invalid' }] }, 422)
+      }
+      message.feedback = { rating, comment }
+      return jsonResponse({ message_id: message.id, rating, comment, updated_at: nextDate() })
+    },
   }
 
   const api = {
@@ -307,6 +327,38 @@ export function createFakeApi() {
     },
     lastConversationId() {
       return [...conversations.keys()].at(-1)
+    },
+    byDefault(route, call) {
+      return defaults[route](call)
+    },
+    seedConversation(exchanges = []) {
+      const conversation = { id: nextId(), created_at: nextDate(), messages: [] }
+      for (const item of exchanges) {
+        const answer = simulateAnswer(item.question)
+        conversation.messages.push(
+          {
+            id: nextId(),
+            role: 'user',
+            content: item.question,
+            sources: null,
+            created_at: nextDate(),
+            feedback: null,
+          },
+          {
+            id: nextId(),
+            role: 'assistant',
+            content: item.answer ?? answer.text,
+            sources: clone(item.sources ?? answer.sources),
+            created_at: nextDate(),
+            feedback: item.feedback ?? null,
+          },
+        )
+      }
+      conversations.set(conversation.id, conversation)
+      return conversation
+    },
+    feedbackPuts() {
+      return calls.filter((call) => call.route === 'PUT /api/messages/:id/feedback')
     },
   }
 

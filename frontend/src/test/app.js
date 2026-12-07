@@ -6,6 +6,7 @@ import {
   cleanup,
   getButton,
   getByLabelText,
+  getByText,
   pressKey,
   queryAllButtons,
   queryAllByText,
@@ -15,7 +16,10 @@ import {
   waitFor,
 } from './dom.js'
 
+export const STORAGE_KEY = 'workday-helper.conversationId'
+
 export function installFakeApi() {
+  globalThis.localStorage.clear()
   const api = createFakeApi()
   vi.stubGlobal('fetch', api.fetch)
   return api
@@ -24,6 +28,34 @@ export function installFakeApi() {
 export async function teardown() {
   await cleanup()
   vi.unstubAllGlobals()
+  globalThis.localStorage.clear()
+}
+
+export function storageKeys() {
+  const keys = []
+  for (let index = 0; index < globalThis.localStorage.length; index += 1) {
+    keys.push(globalThis.localStorage.key(index))
+  }
+  return keys
+}
+
+export function getHeader() {
+  const element = document.querySelector('header')
+  expect(element).not.toBeNull()
+  return element
+}
+
+export function getHeaderNewConversation() {
+  return getButton(COPY['action.newConversation'], getHeader())
+}
+
+export function getNotFoundAction() {
+  const message = getByText(COPY['error.conversationNotFound'])
+  const alert = message.closest('[role="alert"]')
+  const inAlert = alert ? queryAllButtons(COPY['action.newConversation'], alert) : []
+  const button = inAlert.length > 0 ? inAlert[0] : getHeaderNewConversation()
+  expect(button.disabled).toBe(false)
+  return button
 }
 
 export async function loadApp() {

@@ -40,7 +40,15 @@ function ReloadError({ errorRef }) {
   )
 }
 
-export function AssistantMessage({ message, showReload, reloadDisabled, reloadFailed, reloadErrorRef, onReload }) {
+export function AssistantMessage({
+  message,
+  showReload,
+  reloadDisabled,
+  reloadFailed,
+  reloadErrorRef,
+  onReload,
+  onFocusFallback,
+}) {
   const { status, content } = message
   const streaming = status === 'streaming'
   const interrupted = status === 'error' || status === 'cut'
@@ -81,7 +89,15 @@ export function AssistantMessage({ message, showReload, reloadDisabled, reloadFa
           {showReload && <ReloadButton onReload={onReload} disabled={reloadDisabled} />}
         </div>
       )}
-      {!status && <FeedbackControls feedback={message.feedback} />}
+      {!status && (
+        <FeedbackControls
+          messageId={message.id}
+          feedback={message.feedback}
+          onReload={onReload}
+          reloadDisabled={reloadDisabled}
+          onFocusFallback={onFocusFallback}
+        />
+      )}
     </article>
   )
 }

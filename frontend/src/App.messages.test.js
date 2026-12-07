@@ -14,7 +14,6 @@ import {
   sseResponse,
 } from './test/fakeApi.js'
 import {
-  click,
   getButton,
   normalizeText,
   queryAllButtons,
@@ -219,7 +218,7 @@ describeStage(5, 'AC-5.9 fuentes', () => {
 })
 
 describeStage(5, 'AC-5.10 controles de feedback (visual)', () => {
-  it('AC-5.10 la respuesta del asistente muestra feedback.prompt y dos botones deshabilitados con aria-pressed="false"', async () => {
+  it('AC-5.10 la respuesta del asistente muestra feedback.prompt y dos botones con aria-pressed="false"', async () => {
     await exchangeWithSaved({ feedback: null })
     const article = assistantMessages()[0]
     expect(queryAllByText(COPY['feedback.prompt'], article)).toHaveLength(1)
@@ -229,8 +228,6 @@ describeStage(5, 'AC-5.10 controles de feedback (visual)', () => {
     expect(negative.tagName).toBe('BUTTON')
     expect(positive.getAttribute('aria-pressed')).toBe('false')
     expect(negative.getAttribute('aria-pressed')).toBe('false')
-    expect(positive.disabled).toBe(true)
-    expect(negative.disabled).toBe(true)
   })
 
   it('AC-5.10 el mensaje del usuario no tiene controles de feedback', async () => {
@@ -252,14 +249,6 @@ describeStage(5, 'AC-5.10 controles de feedback (visual)', () => {
     })
     expect(queryAllByText(COPY['feedback.prompt'])).toHaveLength(0)
     expect(queryAllButtons(COPY['feedback.positive'])).toHaveLength(0)
-  })
-
-  it('AC-5.10 en esta etapa no se hace ningún PUT de feedback', async () => {
-    await exchangeWithSaved({ feedback: null })
-    const article = assistantMessages()[0]
-    await click(getButton(COPY['feedback.positive'], article))
-    await click(getButton(COPY['feedback.negative'], article))
-    expect(api.callsTo('PUT /api/messages/:id/feedback')).toHaveLength(0)
   })
 })
 

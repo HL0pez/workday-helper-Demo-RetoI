@@ -32,6 +32,7 @@ import {
   assistantMessages,
   conversationGets,
   getComposer,
+  getNotFoundAction,
   getSendButton,
   installFakeApi,
   loadApp,
@@ -236,7 +237,7 @@ describeStage(6, 'AC-6.6 errores antes de meta', () => {
     await typeAndSend(QUESTION)
     const message = await waitFor(() => getByText(COPY['error.conversationNotFound']))
     expect(closestAlert(message)).not.toBeNull()
-    expect(queryAllButtons(COPY['action.newConversation'])).toHaveLength(1)
+    getNotFoundAction()
     expect(busyRegion()).toBeNull()
     expect(getComposer().value).toBe(QUESTION)
     await expectNoFollowUpRequests(api)
@@ -449,9 +450,9 @@ describeStage(6, 'AC-6.9 recargar la conversación', () => {
     await click(getButton(COPY['action.reloadConversation']))
     const message = await waitFor(() => getByText(COPY['error.conversationNotFound']))
     expect(closestAlert(message)).not.toBeNull()
-    expect(queryAllButtons(COPY['action.newConversation'])).toHaveLength(1)
+    getNotFoundAction()
     expect(messagePosts(api)).toHaveLength(1)
-    await click(getButton(COPY['action.newConversation']))
+    await click(getNotFoundAction())
     await waitFor(() => {
       expect(api.callsTo('POST /api/conversations')).toHaveLength(2)
       expect(messageArticles()).toHaveLength(0)

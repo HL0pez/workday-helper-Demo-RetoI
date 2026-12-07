@@ -12,6 +12,7 @@ export default function Composer({
   onDraftChange,
   onSubmit,
   ready,
+  editable,
   preparing,
   sending,
   createError,
@@ -58,7 +59,7 @@ export default function Composer({
           rows={3}
           value={draft}
           placeholder={copy['composer.placeholder']}
-          disabled={!ready}
+          disabled={!ready && !editable}
           aria-describedby={tooLong ? 'composer-counter composer-hint composer-too-long' : 'composer-counter composer-hint'}
           aria-invalid={tooLong ? 'true' : undefined}
           onChange={(event) => onDraftChange(event.target.value)}

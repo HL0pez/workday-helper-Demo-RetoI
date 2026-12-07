@@ -5,6 +5,7 @@ import { describeStage } from './test/stage.js'
 import { COPY } from './test/microcopy.js'
 import { CAPABILITIES, deferred, jsonResponse, networkError } from './test/fakeApi.js'
 import {
+  accessibleName,
   click,
   closestAlert,
   getButton,
@@ -72,7 +73,11 @@ describeStage(5, 'AC-5.1 estructura: encabezado y aviso permanente', () => {
 
   it('AC-5.1 el aviso no tiene botón para cerrarlo', async () => {
     await renderReadyApp()
-    expect(header().querySelectorAll('button')).toHaveLength(0)
+    const notice = getByText(COPY['notice.simulated'], header())
+    expect(notice.querySelectorAll('button')).toHaveLength(0)
+    for (const button of header().querySelectorAll('button')) {
+      expect(accessibleName(button)).toBe(COPY['action.newConversation'])
+    }
   })
 })
 

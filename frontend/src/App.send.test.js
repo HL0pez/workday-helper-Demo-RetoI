@@ -19,6 +19,7 @@ import {
   assistantMessages,
   conversationGets,
   getComposer,
+  getNotFoundAction,
   getSendButton,
   installFakeApi,
   messageArticles,
@@ -172,7 +173,7 @@ describeStage(5, 'AC-5.7 errores al enviar', () => {
     expect(closestAlert(message)).not.toBeNull()
     expect(getComposer().value).toBe(text)
     expect(busyRegion()).toBeNull()
-    await click(getButton(COPY['action.newConversation']))
+    await click(getNotFoundAction())
     await waitFor(() => {
       expect(api.callsTo('POST /api/conversations')).toHaveLength(2)
       expect(messageArticles()).toHaveLength(0)

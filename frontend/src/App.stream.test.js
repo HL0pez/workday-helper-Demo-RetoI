@@ -299,7 +299,7 @@ describeStage(6, 'AC-6.3 render progresivo y fuentes', () => {
 })
 
 describeStage(6, 'AC-6.4 respuesta completa al recibir done', () => {
-  it('AC-6.4 hasta done no hay controles de feedback; con done desaparece status.streaming y aparecen deshabilitados', async () => {
+  it('AC-6.4 hasta done no hay controles de feedback; con done desaparece status.streaming y aparecen con aria-pressed="false"', async () => {
     const stream = await startStreaming(api)
     await push(stream, metaEvent(), tokenEvent('Respuesta final'), sourcesEvent(SOURCES_ONE))
     await waitFor(() => {
@@ -315,8 +315,6 @@ describeStage(6, 'AC-6.4 respuesta completa al recibir done', () => {
     expect(queryAllByText(COPY['message.incomplete'])).toHaveLength(0)
     const positive = getButton(COPY['feedback.positive'], article)
     const negative = getButton(COPY['feedback.negative'], article)
-    expect(positive.disabled).toBe(true)
-    expect(negative.disabled).toBe(true)
     expect(positive.getAttribute('aria-pressed')).toBe('false')
     expect(negative.getAttribute('aria-pressed')).toBe('false')
   })

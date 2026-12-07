@@ -6,7 +6,7 @@ Chatbot web inspirado en el proyecto de Megalabs que orienta a los empleados sob
 
 ## Estado
 
-Etapa 6 (streaming en la UI) completa, pendiente de aprobación. Etapas 0 a 5 cerradas. La UI muestra la respuesta a medida que llega; el guardado del feedback y la recuperación de la conversación al recargar la página llegan en la etapa 7.
+Etapa 7 (feedback y persistencia en la UI) completa, pendiente de aprobación. Etapas 0 a 6 cerradas. La UI muestra la respuesta a medida que llega, permite calificarla y comentarla, y recupera la conversación activa al recargar la página (en `localStorage` solo se guarda su id).
 
 ## Plan por etapas
 
@@ -58,7 +58,7 @@ npm install
 npm run dev
 ```
 
-Abrí http://localhost:5173. Vite reenvía las llamadas a `/api` hacia `http://127.0.0.1:8001`.
+Abrí http://localhost:5174. Vite reenvía las llamadas a `/api` hacia `http://127.0.0.1:8001`.
 
 ## Limitaciones conocidas
 

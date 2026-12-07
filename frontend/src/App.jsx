@@ -2,6 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { copy, fill } from './copy.js'
 import { ApiError, createConversation, getCapabilities, getConversation, sendMessage } from './api/client.js'
 import { consumeExchange } from './api/exchange.js'
+import {
+  clearStoredConversationId,
+  isUuid,
+  readStoredConversationId,
+  storeConversationId,
+} from './conversationStorage.js'
 import Composer from './components/Composer.jsx'
 import WelcomePanel from './components/WelcomePanel.jsx'
 import { AssistantMessage, UserMessage, WaitingMessage } from './components/Message.jsx'
@@ -57,6 +63,7 @@ export default function App() {
   const draftRef = useRef('')
   const startedRef = useRef(false)
   const followRef = useRef(false)
+  const scrollToEndRef = useRef(false)
   const sendingRef = useRef(false)
   const controllerRef = useRef(null)
   const keyRef = useRef(0)
@@ -85,13 +92,32 @@ export default function App() {
     }
   }, [])
 
-  const startConversation = useCallback(async () => {
-    setConversation({ status: 'creating', id: null })
+  const startConversation = useCallback(async (renewing = false) => {
+    setConversation({ status: 'creating', id: null, renewing })
     try {
       const data = await createConversation()
+      storeConversationId(data.id)
       setConversation({ status: 'ready', id: data.id })
     } catch {
-      setConversation({ status: 'error', id: null })
+      setConversation({ status: 'error', id: null, renewing })
+    }
+  }, [])
+
+  const loadSavedConversation = useCallback(async (id) => {
+    setConversation({ status: 'loading', id })
+    try {
+      const data = await getConversation(id)
+      scrollToEndRef.current = data.messages.length > 0
+      setMessages(data.messages)
+      setConversation({ status: 'ready', id })
+    } catch (error) {
+      if (statusOf(error) === 404) {
+        clearStoredConversationId()
+        setConversation({ status: 'missing', id: null })
+        setListError({ kind: 'notFound' })
+      } else {
+        setConversation({ status: 'loadError', id })
+      }
     }
   }, [])
 
@@ -101,8 +127,16 @@ export default function App() {
     }
     startedRef.current = true
     loadCapabilities()
+    const storedId = readStoredConversationId()
+    if (isUuid(storedId)) {
+      loadSavedConversation(storedId)
+      return
+    }
+    if (storedId !== null) {
+      clearStoredConversationId()
+    }
     startConversation()
-  }, [loadCapabilities, startConversation])
+  }, [loadCapabilities, loadSavedConversation, startConversation])
 
   useEffect(() => {
     return () => {
@@ -129,6 +163,17 @@ export default function App() {
       scrollIntoView(reloadErrorRef.current, 'nearest')
     }
   }, [reloadFailed])
+
+  useEffect(() => {
+    if (!scrollToEndRef.current) {
+      return
+    }
+    scrollToEndRef.current = false
+    const list = listRef.current
+    if (list && typeof list.scrollHeight === 'number') {
+      list.scrollTop = list.scrollHeight
+    }
+  }, [messages])
 
   useEffect(() => {
     if (!followRef.current || !listRef.current) {
@@ -181,10 +226,8 @@ export default function App() {
   }
 
   function retryCreateConversation() {
-    if (listRef.current) {
-      listRef.current.focus({ preventScroll: true })
-    }
-    startConversation()
+    focusComposerOrList()
+    startConversation(conversation.renewing === true)
   }
 
   function applyExample(example) {
@@ -322,31 +365,50 @@ export default function App() {
     send(draft)
   }
 
+  function retryLoadSaved() {
+    focusComposerOrList()
+    loadSavedConversation(conversation.id)
+  }
+
   function newConversation() {
-    abortActive()
-    if (listRef.current) {
-      listRef.current.focus({ preventScroll: true })
+    if (sendingRef.current || reloadingRef.current) {
+      return
     }
+    abortActive()
     setMessages([])
     setPendingContent(null)
     setListError(null)
+    setValidationError(false)
     setReloadFailed(false)
     setAnnouncement('')
-    startConversation()
+    startConversation(true)
+    focusComposerOrList()
   }
 
   const ready = conversation.status === 'ready'
+  const renewing = (conversation.status === 'creating' || conversation.status === 'error') && conversation.renewing === true
   const lastInterrupted = lastInterruptedIndex(messages)
   const busy = sending || reloading
+  const starting = conversation.status === 'loading' || conversation.status === 'creating'
 
   return (
     <div className="app">
       <header className="app-header">
-        <h1>{copy['app.title']}</h1>
+        <div className="app-header-row">
+          <h1>{copy['app.title']}</h1>
+          <button type="button" className="header-action" onClick={newConversation} disabled={starting || busy}>
+            {copy['action.newConversation']}
+          </button>
+        </div>
         <p className="notice">{copy['notice.simulated']}</p>
       </header>
       <main className="app-main">
-        <div ref={listRef} className="message-list" tabIndex={-1} aria-busy={busy ? 'true' : undefined}>
+        <div
+          ref={listRef}
+          className="message-list"
+          tabIndex={-1}
+          aria-busy={busy || conversation.status === 'loading' ? 'true' : undefined}
+        >
           <WelcomePanel
             status={capabilities.status}
             data={capabilities.data}
@@ -366,8 +428,18 @@ export default function App() {
                 reloadFailed={index === lastInterrupted && reloadFailed}
                 reloadErrorRef={reloadErrorRef}
                 onReload={reloadConversation}
+                onFocusFallback={focusComposerOrList}
               />
             ),
+          )}
+          {conversation.status === 'loading' && <p className="secondary">{copy['conversation.loading']}</p>}
+          {conversation.status === 'loadError' && (
+            <div className="alert" role="alert">
+              <p>{copy['error.reload']}</p>
+              <button type="button" onClick={retryLoadSaved}>
+                {copy['action.retry']}
+              </button>
+            </div>
           )}
           {pendingContent !== null && <UserMessage content={pendingContent} />}
           {sending && pendingContent !== null && <WaitingMessage bubbleRef={waitingRef} />}
@@ -394,6 +466,7 @@ export default function App() {
           onDraftChange={changeDraft}
           onSubmit={submit}
           ready={ready}
+          editable={renewing}
           preparing={conversation.status === 'creating'}
           sending={busy}
           createError={conversation.status === 'error'}
